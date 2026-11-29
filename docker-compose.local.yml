@@ -1,0 +1,56 @@
+services:
+  stirling-base:
+    image: rj-stirling-pdf-base:local
+    build:
+      context: .
+      dockerfile: docker/base/Dockerfile
+    command: ["true"]
+    restart: "no"
+
+  stirling-pdf:
+    image: rj-stirling-pdf:local
+    build:
+      context: .
+      dockerfile: docker/embedded/Dockerfile
+      args:
+        BASE_IMAGE: stirling-local-base
+        STIRLING_FLAVOR: ${STIRLING_FLAVOR:-proprietary}
+      additional_contexts:
+        stirling-local-base: service:stirling-base
+    depends_on:
+      stirling-base:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports:
+      - "${STIRLING_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DOCKER_ENABLE_SECURITY: ${DOCKER_ENABLE_SECURITY:-true}
+      SECURITY_ENABLELOGIN: ${SECURITY_ENABLELOGIN:-true}
+      SYSTEM_DEFAULTLOCALE: ${SYSTEM_DEFAULTLOCALE:-en-US}
+      UI_APPNAME: ${UI_APPNAME:-Stirling-PDF}
+    volumes:
+      - tessdata:/usr/share/tessdata
+      - configs:/configs
+      - logs:/logs
+      - customFiles:/customFiles
+      - pipeline:/pipeline
+      - storage:/storage
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://localhost:8080$${SYSTEM_ROOTURIPATH:-}/api/v1/info/status | grep -q UP
+      interval: 30s
+      timeout: 15s
+      start_period: 120s
+      retries: 5
+
+volumes:
+  tessdata:
+  configs:
+  logs:
+  customFiles:
+  pipeline:
+  storage:
