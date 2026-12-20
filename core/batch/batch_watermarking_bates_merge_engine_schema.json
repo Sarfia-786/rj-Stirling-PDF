@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.stirling.software/schemas/r43/batch_watermarking_bates_merge_engine_schema.json",
+  "title": "R43-F05 Batch Watermarking, Bates & Merge Engine Contract Schema",
+  "type": "object",
+  "$defs": {
+    "BatchStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stepId", "operation"],
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "operation": {
+          "type": "string",
+          "enum": ["MERGE", "WATERMARK", "BATES", "VERIFY", "AUDIT"]
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {}
+        }
+      }
+    },
+    "BatchJobRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["idempotencyKey", "documentsBase64"],
+      "properties": {
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "documentsBase64": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "watermarkText": {
+          "type": "string",
+          "maxLength": 256,
+          "default": ""
+        },
+        "batesPrefix": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "BATES"
+        },
+        "batesStart": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        },
+        "batesDigits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 12,
+          "default": 5
+        },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BatchStep" },
+          "default": []
+        }
+      }
+    },
+    "BatchJobRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tenantId",
+        "idempotencyKey",
+        "payloadSha256",
+        "state",
+        "version",
+        "totalPages",
+        "outputSha256",
+        "outputHmac",
+        "auditChecksum",
+        "degradedFallbackUsed",
+        "latencyMs",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "payloadSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "state": { "type": "string", "enum": ["COMPLETED", "DEGRADED_COMPLETED", "SEALED"] },
+        "version": { "type": "integer", "minimum": 1 },
+        "batesPrefix": { "type": "string" },
+        "batesStart": { "type": "integer" },
+        "batesEnd": { "type": "integer" },
+        "totalPages": { "type": "integer", "minimum": 0 },
+        "outputSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "outputHmac": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "auditChecksum": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "degradedFallbackUsed": { "type": "boolean" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "watermarkText": { "type": "string" },
+        "actorId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BatchAuditEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auditId",
+        "jobId",
+        "tenantId",
+        "eventType",
+        "actorId",
+        "entrySha256",
+        "occurredAt"
+      ],
+      "properties": {
+        "auditId": { "type": "string" },
+        "jobId": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "const": "com.signet.r43.batch_watermarking_bates_merge_engine.v1"
+        },
+        "actorId": { "type": "string" },
+        "detail": { "type": "string" },
+        "entrySha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "occurredAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "TenantUsageSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenantId",
+        "jobsExecuted",
+        "pagesProcessed",
+        "jobsDeleted",
+        "maxJobsQuota",
+        "maxPagesQuota",
+        "degradedModeActive",
+        "capturedAt"
+      ],
+      "properties": {
+        "tenantId": { "type": "string" },
+        "jobsExecuted": { "type": "integer", "minimum": 0 },
+        "pagesProcessed": { "type": "integer", "minimum": 0 },
+        "jobsDeleted": { "type": "integer", "minimum": 0 },
+        "maxJobsQuota": { "type": "integer", "minimum": 1 },
+        "maxPagesQuota": { "type": "integer", "minimum": 1 },
+        "degradedModeActive": { "type": "boolean" },
+        "capturedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "SealJobRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedVersion"],
+      "properties": {
+        "expectedVersion": { "type": "integer", "minimum": 1 },
+        "sealReason": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "DegradedModeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    }
+  }
+}
