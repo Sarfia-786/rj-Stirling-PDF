@@ -8,6 +8,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 from posthog.client import Client
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import Instrumentation
@@ -26,7 +27,8 @@ from stirling.services.tracking import PostHogSpanProcessor, current_user_id
 def tracking_capture() -> Iterator[tuple[TracerProvider, Mock, InMemorySpanExporter]]:
     client = Mock(spec=Client)
     exporter = InMemorySpanExporter()
-    provider = TracerProvider()
+    # Test the exported events independently of the environment's trace sampling rate.
+    provider = TracerProvider(sampler=ALWAYS_ON)
     provider.add_span_processor(PostHogSpanProcessor(client))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     token = current_user_id.set(UserId("tracking-test-user"))
