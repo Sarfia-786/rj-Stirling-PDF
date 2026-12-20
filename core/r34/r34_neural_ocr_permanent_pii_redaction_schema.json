@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.r43/contracts/r34_neural_ocr_permanent_pii_redaction_schema.json",
+  "title": "R43-F02 R34 Neural OCR & Permanent PII Redaction Contract",
+  "type": "object",
+  "properties": {
+    "pdfBase64": { "type": "string" },
+    "rawTextFallback": { "type": "string" },
+    "categories": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["SSN", "EMAIL", "CARD", "PHONE"] }
+    },
+    "permanentStreamScrub": { "type": "boolean" },
+    "maxPagesPerChunk": { "type": "integer", "minimum": 1, "maximum": 256 }
+  },
+  "additionalProperties": false
+}
