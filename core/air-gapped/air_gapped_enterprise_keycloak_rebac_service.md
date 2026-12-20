@@ -1,0 +1,31 @@
+# Air-Gapped Enterprise Keycloak/ReBAC Service (R43-F08)
+
+## Overview
+
+Feature `R43-F08` provides a fail-closed, air-gapped Keycloak realm and ReBAC capability-based sandboxed isolate scheduler for Stirling-PDF Core. Policies are versioned through `v1` and `v2` ABI lenses, validated as acyclic plugin dependency graphs, cryptographically sealed with `HmacSHA256` digests and `SHA-256` audit hash chains, and persisted through JDBC without `jakarta.persistence` dependencies.
+
+## 4-Layer Architecture
+
+1. **Layer 1 (Persistence)**:
+   - Flyway migration `V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql` defines `rj_stirling_pdf_core_f08_state_f08` and child table `rj_stirling_pdf_core_f08_audit_f08` with `ON DELETE CASCADE` and composite uniqueness on `(tenant_id, idempotency_key)`.
+   - `AirGappedKeycloakRepository` uses `ObjectProvider<DataSource>` with automatic DDL initialization on first connection and a thread-safe in-memory mirror when no `DataSource` bean is active in unit tests.
+2. **Layer 2 (Domain Models & Service)**:
+   - `AirGappedKeycloakModels` defines immutable Java records for manifests, capability grants, policy state, audit transitions, and tenant usage snapshots.
+   - `AirGappedKeycloakService` enforces Kahn topological DAG validation (rejecting cycles and unknown dependencies with HTTP `400`), blocks outbound network egress URLs in air-gapped mode (allowing only `local://`, `unix://`, `isolate://`, `inproc://`, `mem://`), computes `HmacSHA256` policy digests and `SHA-256` audit hash chains verified with constant-time `MessageDigest.isEqual`, and isolates per-tenant degraded-mode offline ReBAC evaluation via `ConcurrentHashMap.newKeySet()`.
+3. **Layer 3 (Fail-Closed REST & SSE API)**:
+   - `AirGappedKeycloakController` is mounted at `/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac`.
+   - Every endpoint authenticates exclusively via `PlatformAuthGuard` (`requireWrite`, `requireRead`, `requireAdmin`) and delegates `PlatformAuthException` to `authGuard.toErrorResponse(...)`. Raw identity or role headers (`X-Actor-*`, `X-User-*`, `X-Roles`) are never read or trusted.
+4. **Layer 4 (Contracts, UI & Verification)**:
+   - Canonical JSON Schema, YAML adapter manifest, accessible React/TypeScript panel (`AirGappedKeycloakPanel.tsx`), and JUnit 5 production test suite (`AirGappedKeycloakProductionTest.java`).
+
+## API Endpoints
+
+| Method | Path | Auth Level | Purpose |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/policies` | `requireWrite` | Provision air-gapped realm & capability DAG idempotently (`201` created, `200` replay, `409` divergent payload) |
+| `GET` | `/policies/{id}` | `requireRead` | Retrieve tenant-scoped policy and audit-chain verification status |
+| `PATCH` | `/policies/{id}/lifecycle` | `requireWrite` | Transition policy state with optimistic lock `expectedVersion` (`409` on mismatch) |
+| `DELETE` | `/policies/{id}` | `requireWrite` | Cascading delete of policy and audit trail without resurrection |
+| `GET` | `/policies/{id}/stream` | `requireRead` | Stream `text/event-stream` snapshot and audit transitions (`com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1`) |
+| `GET` | `/usage` | `requireRead` | Retrieve immutable per-tenant usage accounting snapshot |
+| `POST` | `/degraded-mode` | `requireAdmin` | Toggle per-tenant deterministic offline ReBAC degraded mode |
