@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stirling.software/schemas/r43/r22_authzed_rebac_tenant_isolation_schema.json",
+  "title": "R22 Authzed ReBAC & Tenant Isolation Contract Schema",
+  "type": "object",
+  "$defs": {
+    "relation": {
+      "type": "string",
+      "enum": ["owner", "editor", "viewer"]
+    },
+    "safeIdentifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._:/-]{1,128}$"
+    },
+    "WriteTupleRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["objectType", "objectId", "relation", "subjectId"],
+      "properties": {
+        "objectType": { "$ref": "#/$defs/safeIdentifier" },
+        "objectId": { "$ref": "#/$defs/safeIdentifier" },
+        "relation": { "$ref": "#/$defs/relation" },
+        "subjectId": { "$ref": "#/$defs/safeIdentifier" }
+      }
+    },
+    "CheckPermissionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["idempotencyKey", "objectType", "objectId", "relation", "subjectId"],
+      "properties": {
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "objectType": { "$ref": "#/$defs/safeIdentifier" },
+        "objectId": { "$ref": "#/$defs/safeIdentifier" },
+        "relation": { "$ref": "#/$defs/relation" },
+        "subjectId": { "$ref": "#/$defs/safeIdentifier" },
+        "zedToken": {
+          "type": ["string", "null"],
+          "maxLength": 512
+        }
+      }
+    },
+    "ResolveIncidentRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedVersion", "state"],
+      "properties": {
+        "expectedVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "enum": ["RESOLVED", "ESCALATED", "SUPPRESSED"]
+        },
+        "resolutionNote": {
+          "type": ["string", "null"],
+          "maxLength": 512
+        }
+      }
+    },
+    "DegradedModeRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "reason": {
+          "type": ["string", "null"],
+          "maxLength": 512
+        }
+      }
+    },
+    "RebacAuditTransition": {
+      "type": "object",
+      "required": [
+        "auditId",
+        "incidentId",
+        "tenantId",
+        "toState",
+        "actorId",
+        "eventType",
+        "previousChecksum",
+        "entryChecksum",
+        "occurredAt"
+      ],
+      "properties": {
+        "auditId": { "type": "string" },
+        "incidentId": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "fromState": { "type": ["string", "null"] },
+        "toState": { "type": "string" },
+        "actorId": { "type": "string" },
+        "eventType": {
+          "type": "string",
+          "const": "com.signet.r43.r22_authzed_rebac_tenant_isolation.v1"
+        },
+        "reason": { "type": ["string", "null"] },
+        "previousChecksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "entryChecksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "RebacDecisionRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "tenantId",
+        "idempotencyKey",
+        "payloadSha256",
+        "state",
+        "version",
+        "objectType",
+        "objectId",
+        "relation",
+        "subjectId",
+        "allowed",
+        "zedToken",
+        "tokensRemaining",
+        "auditChecksum",
+        "degradedFallbackUsed",
+        "latencyMs",
+        "createdAt",
+        "updatedAt",
+        "auditTrail"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["OPEN", "RESOLVED", "ESCALATED", "SUPPRESSED"]
+        },
+        "version": { "type": "integer", "minimum": 1 },
+        "objectType": { "$ref": "#/$defs/safeIdentifier" },
+        "objectId": { "$ref": "#/$defs/safeIdentifier" },
+        "relation": { "$ref": "#/$defs/relation" },
+        "subjectId": { "$ref": "#/$defs/safeIdentifier" },
+        "allowed": { "type": "boolean" },
+        "zedToken": { "type": "string" },
+        "tokensRemaining": { "type": "integer", "minimum": 0 },
+        "auditChecksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degradedFallbackUsed": { "type": "boolean" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "auditTrail": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RebacAuditTransition" }
+        }
+      }
+    },
+    "RebacTenantUsage": {
+      "type": "object",
+      "required": [
+        "tenantId",
+        "totalChecks",
+        "allowedChecks",
+        "deniedChecks",
+        "activeTuples",
+        "resolvedRecords",
+        "deletedRecords",
+        "tokensRemaining",
+        "bucketCapacity",
+        "degradedMode",
+        "measuredAt"
+      ],
+      "properties": {
+        "tenantId": { "type": "string" },
+        "totalChecks": { "type": "integer", "minimum": 0 },
+        "allowedChecks": { "type": "integer", "minimum": 0 },
+        "deniedChecks": { "type": "integer", "minimum": 0 },
+        "activeTuples": { "type": "integer", "minimum": 0 },
+        "resolvedRecords": { "type": "integer", "minimum": 0 },
+        "deletedRecords": { "type": "integer", "minimum": 0 },
+        "tokensRemaining": { "type": "integer", "minimum": 0 },
+        "bucketCapacity": { "type": "integer", "minimum": 1 },
+        "degradedMode": { "type": "boolean" },
+        "measuredAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

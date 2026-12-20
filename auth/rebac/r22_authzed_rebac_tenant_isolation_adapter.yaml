@@ -1,0 +1,88 @@
+apiVersion: signet.r43/v1
+kind: RebacTenantIsolationAdapter
+metadata:
+  featureId: R43-F09
+  name: r22-authzed-rebac-tenant-isolation
+  eventType: com.signet.r43.r22_authzed_rebac_tenant_isolation.v1
+  basePath: /api/v2/rj_stirling_pdf/r22-authzed-rebac-tenant-isolation
+spec:
+  authentication:
+    guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+    schemes:
+      - BEARER_HMAC_SHA256
+      - API_KEY_SHA256
+      - SESSION_COOKIE_HMAC_SHA256
+    failClosed: true
+    rejectRawIdentityHeaders:
+      - X-Actor-Id
+      - X-User-Id
+      - X-Roles
+    tenantHeaderBinding: X-Tenant-Id
+  rebacGraph:
+    relations:
+      owner:
+        implies: [owner, editor, viewer]
+      editor:
+        implies: [editor, viewer]
+      viewer:
+        implies: [viewer]
+    isolationScope: tenant_id
+    crossTenantAccessStatus: 403
+  cryptography:
+    auditHashAlgorithm: SHA-256
+    zedTokenAlgorithm: HmacSHA256
+    constantTimeVerification: MessageDigest.isEqual
+    zedTokenTtlSeconds: 900
+  rateLimiting:
+    strategy: per_tenant_adaptive_token_bucket
+    defaultCapacity: 20
+    defaultRefillTokensPerSecond: 5.0
+    exhaustedStatus: 429
+    crossTenantIsolation: true
+  degradedMode:
+    policyCode: SES-2
+    scope: per_tenant
+    readBehavior: cached_tuples_fail_closed
+    writeBehavior: reject_503
+  persistence:
+    migration: V43_09__create_rj_stirling_pdf_reliability_incidents_f09.sql
+    primaryTable: rj_stirling_pdf_reliability_incidents_f09
+    auditTable: rj_stirling_pdf_reliability_audit_f09
+    idempotencyConstraint: [tenant_id, idempotency_key]
+    optimisticLockColumn: version
+    cascadingDelete: true
+  endpoints:
+    - method: POST
+      path: /tuples
+      roleTier: WRITE
+      successStatus: 201
+    - method: POST
+      path: /checks
+      roleTier: WRITE
+      successStatus: 201
+      replayStatus: 200
+    - method: GET
+      path: /checks/{id}
+      roleTier: READ
+      successStatus: 200
+    - method: PATCH
+      path: /checks/{id}/resolve
+      roleTier: WRITE
+      successStatus: 200
+    - method: DELETE
+      path: /checks/{id}
+      roleTier: WRITE
+      successStatus: 200
+    - method: GET
+      path: /checks/{id}/stream
+      roleTier: READ
+      contentType: text/event-stream
+      successStatus: 200
+    - method: GET
+      path: /usage
+      roleTier: READ
+      successStatus: 200
+    - method: POST
+      path: /degraded-mode
+      roleTier: ADMIN
+      successStatus: 200
