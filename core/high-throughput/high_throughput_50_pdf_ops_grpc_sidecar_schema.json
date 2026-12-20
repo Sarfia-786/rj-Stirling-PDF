@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.r43/contracts/high_throughput_50_pdf_ops_grpc_sidecar_schema.json",
+  "title": "R43-F01 High-Throughput 50+ PDF Ops gRPC Sidecar Contract",
+  "type": "object",
+  "properties": {
+    "operationId": { "type": "string", "minLength": 1 },
+    "dag": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["nodeId", "opId"],
+        "properties": {
+          "nodeId": { "type": "string", "minLength": 1 },
+          "opId": { "type": "string", "minLength": 1 },
+          "dependsOn": { "type": "array", "items": { "type": "string" } },
+          "params": { "type": "object" }
+        }
+      }
+    },
+    "pdfBase64": { "type": "string" },
+    "options": { "type": "object" }
+  },
+  "additionalProperties": false
+}

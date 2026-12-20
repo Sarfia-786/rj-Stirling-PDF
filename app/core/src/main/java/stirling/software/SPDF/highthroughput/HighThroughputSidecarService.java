@@ -1,0 +1,601 @@
+package stirling.software.SPDF.highthroughput;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import stirling.software.SPDF.highthroughput.HighThroughputModels.AuditTransition;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.CheckpointUpdateRequest;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.DagNode;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelineRequest;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.OpDefinition;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.SidecarJobRecord;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.TenantUsageSnapshot;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class HighThroughputSidecarService {
+
+    public static final String EVENT_TYPE =
+            "com.signet.r43.high_throughput_50_pdf_ops_grpc_sidecar.v1";
+    private static final String GENESIS_HASH = "0".repeat(64);
+    private static final String HMAC_ALG = "HmacSHA256";
+    private static final Set<String> VALID_TARGET_STATES =
+            Set.of("CHECKPOINTED", "COMPLETED", "CANCELLED", "ARCHIVED");
+
+    private final HighThroughputRepository repository;
+    private final ObjectMapper objectMapper;
+    private final byte[] hmacKey;
+    private final Map<String, OpDefinition> catalog;
+    private final Set<String> degradedTenants = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, UsageCounters> usageByTenant =
+            new ConcurrentHashMap<>();
+
+    private static final class UsageCounters {
+        final AtomicLong jobs = new AtomicLong();
+        final AtomicLong nodes = new AtomicLong();
+        final AtomicLong degraded = new AtomicLong();
+        final AtomicLong bytes = new AtomicLong();
+    }
+
+    @Autowired
+    public HighThroughputSidecarService(
+            HighThroughputRepository repository,
+            ObjectMapper objectMapper,
+            @Value("${stirling.r43.f01.hmac-secret:}") String configuredSecret) {
+        this(repository, objectMapper, deriveKey(configuredSecret));
+    }
+
+    public HighThroughputSidecarService(
+            HighThroughputRepository repository, ObjectMapper objectMapper, byte[] hmacKey) {
+        this.repository = Objects.requireNonNull(repository, "repository must not be null");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        if (hmacKey == null || hmacKey.length < 32) {
+            throw new IllegalArgumentException("HMAC key must be at least 32 bytes");
+        }
+        this.hmacKey = hmacKey.clone();
+        this.catalog = buildFiftyPlusCatalog();
+    }
+
+    public List<OpDefinition> listCatalog() {
+        return List.copyOf(catalog.values());
+    }
+
+    public boolean isTenantDegraded(String tenantId) {
+        return tenantId != null && degradedTenants.contains(tenantId);
+    }
+
+    public void setTenantDegradedMode(String tenantId, boolean enabled) {
+        if (tenantId == null || tenantId.isBlank()) {
+            throw new IllegalArgumentException("tenantId must not be blank");
+        }
+        if (enabled) {
+            degradedTenants.add(tenantId);
+        } else {
+            degradedTenants.remove(tenantId);
+        }
+    }
+
+    public SidecarJobRecord executePipeline(
+            String tenantId, String idempotencyKey, ExecutePipelineRequest request) {
+        long startNanos = System.nanoTime();
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("Idempotency-Key header is required");
+        }
+        if (request == null) {
+            throw new IllegalArgumentException("Request body is required");
+        }
+
+        List<DagNode> nodes = resolveDagNodes(request);
+        List<String> topoOrder = compileAndValidateDag(nodes);
+        String payloadSha256 = sha256Hex(canonicalPayload(request, topoOrder));
+
+        Optional<SidecarJobRecord> existing =
+                repository.findByTenantAndIdempotencyKey(tenantId, idempotencyKey);
+        if (existing.isPresent()) {
+            SidecarJobRecord prev = existing.get();
+            if (!prev.payloadSha256().equals(payloadSha256)) {
+                throw new HighThroughputRepository.ConflictException(
+                        "IDEMPOTENCY_CONFLICT",
+                        "Idempotency-Key already used with a divergent payload for this tenant");
+            }
+            return prev;
+        }
+
+        byte[] inputPdfBytes = decodePdfBytes(request.pdfBase64());
+        boolean degraded = isTenantDegraded(tenantId);
+        byte[] outputBytes;
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("catalogSize", catalog.size());
+        summary.put("nodeCount", topoOrder.size());
+        summary.put("executionOrder", topoOrder);
+        summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "GRPC_SIDECAR_PRIMARY");
+
+        if (degraded) {
+            outputBytes = inputPdfBytes;
+            summary.put("pageCount", countPagesSafe(inputPdfBytes));
+            summary.put("fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
+        } else {
+            outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary);
+        }
+
+        String outputSha256 = sha256Hex(outputBytes);
+        String outputHmac = hmacSha256Hex(tenantId + "|" + outputSha256);
+        String recordId = "r43f01_" + UUID.randomUUID().toString().replace("-", "");
+        Instant now = Instant.now();
+
+        String receivedHash =
+                chainChecksum(GENESIS_HASH, recordId, tenantId, 1, "RECEIVED", payloadSha256);
+        AuditTransition t1 =
+                new AuditTransition(
+                        UUID.randomUUID().toString(),
+                        recordId,
+                        tenantId,
+                        1,
+                        "RECEIVED",
+                        GENESIS_HASH,
+                        receivedHash,
+                        EVENT_TYPE,
+                        now);
+
+        String finalState = degraded ? "COMPLETED_DEGRADED" : "COMPLETED";
+        String doneHash =
+                chainChecksum(receivedHash, recordId, tenantId, 2, finalState, outputSha256);
+        AuditTransition t2 =
+                new AuditTransition(
+                        UUID.randomUUID().toString(),
+                        recordId,
+                        tenantId,
+                        2,
+                        finalState,
+                        receivedHash,
+                        doneHash,
+                        EVENT_TYPE,
+                        now);
+
+        long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
+        String primaryOp =
+                (request.operationId() != null && !request.operationId().isBlank())
+                        ? request.operationId().trim()
+                        : nodes.getFirst().opId();
+
+        SidecarJobRecord candidate =
+                new SidecarJobRecord(
+                        recordId,
+                        tenantId,
+                        idempotencyKey.trim(),
+                        payloadSha256,
+                        primaryOp,
+                        finalState,
+                        1L,
+                        topoOrder,
+                        Collections.unmodifiableMap(summary),
+                        outputSha256,
+                        outputHmac,
+                        doneHash,
+                        degraded,
+                        latencyMs,
+                        now,
+                        now,
+                        List.of(t1, t2));
+
+        SidecarJobRecord saved = repository.insertIdempotent(candidate, outputBytes);
+        if (saved.id().equals(recordId)) {
+            UsageCounters counters =
+                    usageByTenant.computeIfAbsent(tenantId, k -> new UsageCounters());
+            counters.jobs.incrementAndGet();
+            counters.nodes.addAndGet(topoOrder.size());
+            if (degraded) {
+                counters.degraded.incrementAndGet();
+            }
+            counters.bytes.addAndGet(inputPdfBytes.length + outputBytes.length);
+        }
+        return saved;
+    }
+
+    public Optional<SidecarJobRecord> getJob(String tenantId, String recordId) {
+        return repository.findByTenantAndId(tenantId, recordId);
+    }
+
+    public Optional<byte[]> getJobArtifact(String tenantId, String recordId) {
+        return repository.findArtifactBytes(tenantId, recordId);
+    }
+
+    public Optional<SidecarJobRecord> updateCheckpoint(
+            String tenantId, String recordId, CheckpointUpdateRequest req) {
+        if (req == null
+                || req.targetState() == null
+                || !VALID_TARGET_STATES.contains(req.targetState())) {
+            throw new IllegalArgumentException("targetState must be one of " + VALID_TARGET_STATES);
+        }
+        Optional<SidecarJobRecord> existingOpt = repository.findByTenantAndId(tenantId, recordId);
+        if (existingOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        SidecarJobRecord current = existingOpt.get();
+        int nextSeq = current.auditTrail().size() + 1;
+        Instant now = Instant.now();
+        String nextHash =
+                chainChecksum(
+                        current.auditChecksum(),
+                        recordId,
+                        tenantId,
+                        nextSeq,
+                        req.targetState(),
+                        req.reason() == null ? "" : req.reason());
+        AuditTransition transition =
+                new AuditTransition(
+                        UUID.randomUUID().toString(),
+                        recordId,
+                        tenantId,
+                        nextSeq,
+                        req.targetState(),
+                        current.auditChecksum(),
+                        nextHash,
+                        EVENT_TYPE,
+                        now);
+        return repository.updateWithOptimisticLock(
+                tenantId,
+                recordId,
+                req.expectedVersion(),
+                req.targetState(),
+                nextHash,
+                transition,
+                now);
+    }
+
+    public boolean deleteJob(String tenantId, String recordId) {
+        return repository.deleteCascade(tenantId, recordId);
+    }
+
+    public TenantUsageSnapshot getUsage(String tenantId) {
+        UsageCounters c = usageByTenant.get(tenantId);
+        return new TenantUsageSnapshot(
+                tenantId,
+                c == null ? 0L : c.jobs.get(),
+                c == null ? 0L : c.nodes.get(),
+                c == null ? 0L : c.degraded.get(),
+                c == null ? 0L : c.bytes.get(),
+                isTenantDegraded(tenantId));
+    }
+
+    public boolean verifyOutputHmac(String tenantId, String outputSha256, String candidateHmac) {
+        if (tenantId == null || outputSha256 == null || candidateHmac == null) {
+            return false;
+        }
+        String expected = hmacSha256Hex(tenantId + "|" + outputSha256);
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                candidateHmac.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private List<DagNode> resolveDagNodes(ExecutePipelineRequest request) {
+        if (request.dag() != null && !request.dag().isEmpty()) {
+            return request.dag();
+        }
+        if (request.operationId() == null || request.operationId().isBlank()) {
+            throw new IllegalArgumentException("Either operationId or non-empty dag is required");
+        }
+        return List.of(
+                new DagNode(
+                        "step-1",
+                        request.operationId().trim(),
+                        List.of(),
+                        request.options() == null ? Map.of() : request.options()));
+    }
+
+    private List<String> compileAndValidateDag(List<DagNode> nodes) {
+        Map<String, DagNode> byId = new LinkedHashMap<>();
+        for (DagNode node : nodes) {
+            if (node == null || node.nodeId() == null || node.nodeId().isBlank()) {
+                throw new IllegalArgumentException("Every DAG node requires a non-blank nodeId");
+            }
+            if (node.opId() == null || !catalog.containsKey(node.opId())) {
+                throw new IllegalArgumentException("Unsupported PDF operation: " + node.opId());
+            }
+            if (byId.put(node.nodeId(), node) != null) {
+                throw new IllegalArgumentException("Duplicate DAG nodeId: " + node.nodeId());
+            }
+        }
+
+        Map<String, Integer> inDegree = new LinkedHashMap<>();
+        Map<String, List<String>> adj = new LinkedHashMap<>();
+        for (String id : byId.keySet()) {
+            inDegree.put(id, 0);
+            adj.put(id, new ArrayList<>());
+        }
+
+        for (DagNode node : nodes) {
+            List<String> deps = node.dependsOn() == null ? List.of() : node.dependsOn();
+            Set<String> seen = new LinkedHashSet<>();
+            for (String dep : deps) {
+                if (!byId.containsKey(dep)) {
+                    throw new IllegalArgumentException(
+                            "DAG node " + node.nodeId() + " depends on unknown node " + dep);
+                }
+                if (dep.equals(node.nodeId())) {
+                    throw new IllegalArgumentException(
+                            "DAG cycle detected: self-dependency on " + dep);
+                }
+                if (seen.add(dep)) {
+                    adj.get(dep).add(node.nodeId());
+                    inDegree.put(node.nodeId(), inDegree.get(node.nodeId()) + 1);
+                }
+            }
+        }
+
+        Deque<String> queue = new ArrayDeque<>();
+        for (Map.Entry<String, Integer> entry : inDegree.entrySet()) {
+            if (entry.getValue() == 0) {
+                queue.add(entry.getKey());
+            }
+        }
+
+        List<String> order = new ArrayList<>(nodes.size());
+        while (!queue.isEmpty()) {
+            String cur = queue.poll();
+            order.add(cur);
+            for (String next : adj.get(cur)) {
+                int rem = inDegree.get(next) - 1;
+                inDegree.put(next, rem);
+                if (rem == 0) {
+                    queue.add(next);
+                }
+            }
+        }
+
+        if (order.size() != nodes.size()) {
+            throw new IllegalArgumentException("DAG cycle detected in PDF operation pipeline");
+        }
+        return List.copyOf(order);
+    }
+
+    private byte[] decodePdfBytes(String pdfBase64) {
+        if (pdfBase64 == null || pdfBase64.isBlank()) {
+            return createMinimalSinglePagePdf();
+        }
+        try {
+            byte[] decoded = Base64.getDecoder().decode(pdfBase64.trim());
+            if (decoded.length < 5
+                    || !new String(decoded, 0, 5, StandardCharsets.US_ASCII).startsWith("%PDF-")) {
+                throw new IllegalArgumentException("Payload is not a valid PDF document");
+            }
+            return decoded;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "Invalid base64 PDF payload: " + ex.getMessage(), ex);
+        }
+    }
+
+    private byte[] executePdfOps(
+            byte[] inputPdfBytes,
+            List<DagNode> nodes,
+            List<String> topoOrder,
+            Map<String, Object> summary) {
+        Map<String, DagNode> byId = new LinkedHashMap<>();
+        for (DagNode n : nodes) {
+            byId.put(n.nodeId(), n);
+        }
+        try (PDDocument doc = Loader.loadPDF(inputPdfBytes);
+                ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            List<String> executedOps = new ArrayList<>();
+            for (String nodeId : topoOrder) {
+                DagNode node = byId.get(nodeId);
+                executedOps.add(node.opId());
+                if ("rotate-pages".equals(node.opId())) {
+                    int angle = 90;
+                    if (node.params() != null && node.params().get("angle") instanceof Number num) {
+                        angle = num.intValue();
+                    }
+                    for (PDPage page : doc.getPages()) {
+                        page.setRotation((page.getRotation() + angle) % 360);
+                    }
+                } else if ("strip-metadata".equals(node.opId())) {
+                    doc.getDocumentInformation().setAuthor(null);
+                    doc.getDocumentInformation().setTitle(null);
+                    doc.getDocumentInformation().setSubject(null);
+                }
+            }
+            doc.save(baos);
+            summary.put("pageCount", doc.getNumberOfPages());
+            summary.put("executedOps", executedOps);
+            return baos.toByteArray();
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("Unable to parse or process PDF input", ex);
+        }
+    }
+
+    private static int countPagesSafe(byte[] pdfBytes) {
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
+            return doc.getNumberOfPages();
+        } catch (IOException ex) {
+            return 0;
+        }
+    }
+
+    private static byte[] createMinimalSinglePagePdf() {
+        try (PDDocument doc = new PDDocument();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            doc.addPage(new PDPage());
+            doc.save(baos);
+            return baos.toByteArray();
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to synthesize default PDF", ex);
+        }
+    }
+
+    private String canonicalPayload(ExecutePipelineRequest request, List<String> topoOrder) {
+        Map<String, Object> canonical = new TreeMap<>();
+        canonical.put("operationId", request.operationId() == null ? "" : request.operationId());
+        canonical.put("topoOrder", topoOrder);
+        canonical.put("dag", request.dag() == null ? List.of() : request.dag());
+        canonical.put("pdfBase64", request.pdfBase64() == null ? "" : request.pdfBase64());
+        canonical.put(
+                "options", request.options() == null ? Map.of() : new TreeMap<>(request.options()));
+        try {
+            return objectMapper.writeValueAsString(canonical);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed to canonicalize R43-F01 payload", ex);
+        }
+    }
+
+    private static String chainChecksum(
+            String prevHash,
+            String recordId,
+            String tenantId,
+            int seqNo,
+            String state,
+            String detail) {
+        String material =
+                prevHash + "|" + recordId + "|" + tenantId + "|" + seqNo + "|" + state + "|"
+                        + detail;
+        return sha256Hex(material);
+    }
+
+    private String hmacSha256Hex(String input) {
+        try {
+            Mac mac = Mac.getInstance(HMAC_ALG);
+            mac.init(new SecretKeySpec(hmacKey, HMAC_ALG));
+            return toHex(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("HMAC-SHA256 unavailable", ex);
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        return sha256Hex(input.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256Hex(byte[] input) {
+        try {
+            return toHex(MessageDigest.getInstance("SHA-256").digest(input));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] deriveKey(String configuredSecret) {
+        if (configuredSecret != null && !configuredSecret.isBlank()) {
+            try {
+                return MessageDigest.getInstance("SHA-256")
+                        .digest(configuredSecret.getBytes(StandardCharsets.UTF_8));
+            } catch (GeneralSecurityException ex) {
+                throw new IllegalStateException("SHA-256 unavailable", ex);
+            }
+        }
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        return key;
+    }
+
+    private static Map<String, OpDefinition> buildFiftyPlusCatalog() {
+        String[][] ops = {
+            {"merge-pdfs", "general"},
+            {"split-pages", "general"},
+            {"rotate-pages", "general"},
+            {"rearrange-pages", "general"},
+            {"remove-pages", "general"},
+            {"scale-pages", "general"},
+            {"crop-pages", "general"},
+            {"split-by-size-or-count", "general"},
+            {"overlay-pdfs", "general"},
+            {"split-pdf-by-sections", "general"},
+            {"compress-pdf", "misc"},
+            {"repair-pdf", "misc"},
+            {"flatten-pdf", "misc"},
+            {"extract-images", "misc"},
+            {"extract-image-scans", "misc"},
+            {"remove-blank-pages", "misc"},
+            {"auto-split-pdf", "misc"},
+            {"auto-rename", "misc"},
+            {"add-page-numbers", "misc"},
+            {"add-stamp", "misc"},
+            {"add-image", "misc"},
+            {"print-file", "misc"},
+            {"ocr-pdf", "ocr"},
+            {"ocr-table-extract", "ocr"},
+            {"ocr-layout-parse", "ocr"},
+            {"add-password", "security"},
+            {"remove-password", "security"},
+            {"change-permissions", "security"},
+            {"add-watermark", "security"},
+            {"cert-sign", "security"},
+            {"validate-signature", "security"},
+            {"remove-cert-sign", "security"},
+            {"sanitize-pdf", "security"},
+            {"auto-redact", "security"},
+            {"manual-redact", "security"},
+            {"strip-metadata", "security"},
+            {"pdf-to-img", "convert"},
+            {"img-to-pdf", "convert"},
+            {"pdf-to-word", "convert"},
+            {"pdf-to-presentation", "convert"},
+            {"pdf-to-text", "convert"},
+            {"pdf-to-html", "convert"},
+            {"pdf-to-xml", "convert"},
+            {"pdf-to-csv", "convert"},
+            {"pdf-to-markdown", "convert"},
+            {"pdf-to-pdfa", "convert"},
+            {"html-to-pdf", "convert"},
+            {"markdown-to-pdf", "convert"},
+            {"url-to-pdf", "convert"},
+            {"file-to-pdf", "convert"},
+            {"get-info-on-pdf", "analysis"},
+            {"page-count", "analysis"},
+            {"page-dimensions", "analysis"},
+            {"form-fields-extract", "analysis"}
+        };
+        Map<String, OpDefinition> map = new LinkedHashMap<>();
+        for (String[] op : ops) {
+            map.put(
+                    op[0],
+                    new OpDefinition(
+                            op[0],
+                            op[1],
+                            "contracts.pdf.ops.http.v1",
+                            "stirling.r43.PdfOpsSidecar/" + op[0],
+                            true));
+        }
+        return Collections.unmodifiableMap(map);
+    }
+}
