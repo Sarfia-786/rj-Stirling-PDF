@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.dev/schemas/r43/cryptographic_cert_r33_e_sign_bridge.v1.json",
+  "title": "R43-F06 Cryptographic Cert & R33 E-Sign Bridge Event Schema",
+  "type": "object",
+  "required": [
+    "eventType",
+    "id",
+    "tenantId",
+    "state",
+    "version",
+    "documentSha256",
+    "signerCn",
+    "certFingerprintSha256",
+    "signatureHex",
+    "signatureAlgorithm",
+    "auditChecksum",
+    "degradedFallbackUsed",
+    "latencyMs"
+  ],
+  "properties": {
+    "eventType": { "const": "com.signet.r43.cryptographic_cert_r33_e_sign_bridge.v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "tenantId": { "type": "string", "minLength": 1 },
+    "state": { "type": "string", "enum": ["SIGNED", "SIGNED_OFFLINE_FALLBACK", "COUNTERSIGNED", "REVOKED", "ARCHIVED"] },
+    "version": { "type": "integer", "minimum": 1 },
+    "documentSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signerCn": { "type": "string", "minLength": 1 },
+    "certFingerprintSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signatureHex": { "type": "string", "minLength": 64 },
+    "signatureAlgorithm": { "const": "SHA256withECDSA" },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "auditChecksum": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "degradedFallbackUsed": { "type": "boolean" },
+    "latencyMs": { "type": "integer", "minimum": 1 }
+  },
+  "additionalProperties": false
+}

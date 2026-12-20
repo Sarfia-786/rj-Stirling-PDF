@@ -1,0 +1,39 @@
+feature_id: R43-F06
+name: Cryptographic Cert & R33 E-Sign Bridge
+api_base_path: /api/v2/rj_stirling_pdf/cryptographic-cert-r33-e-sign-bridge
+event_type: com.signet.r43.cryptographic_cert_r33_e_sign_bridge.v1
+table: rj_stirling_pdf_core_f06_state_f06
+auth:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  fail_closed: true
+  roles:
+    read: [VIEWER, READER, USER, OPERATOR, EDITOR, ADMIN, OWNER]
+    write: [OPERATOR, EDITOR, ADMIN, OWNER]
+    admin: [ADMIN, OWNER]
+algorithms:
+  signing: SHA256withECDSA (secp256r1)
+  digest: SHA-256
+  federated_query: Reciprocal Rank Fusion (k=60) with tenant predicate pushdown and tag intersection
+endpoints:
+  - method: POST
+    path: /envelopes
+    idempotent: true
+  - method: GET
+    path: /envelopes/{id}
+  - method: GET
+    path: /envelopes/{id}/verify
+  - method: POST
+    path: /federated-query
+  - method: PATCH
+    path: /envelopes/{id}
+    optimistic_lock: true
+  - method: DELETE
+    path: /envelopes/{id}
+    cascade: true
+  - method: GET
+    path: /envelopes/{id}/stream
+    content_type: text/event-stream
+  - method: GET
+    path: /usage
+  - method: POST
+    path: /degraded-mode
