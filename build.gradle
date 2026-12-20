@@ -303,6 +303,7 @@ subprojects {
         testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
         testRuntimeOnly 'org.mockito:mockito-inline:5.2.0'
         testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+        testImplementation 'com.h2database:h2:2.4.240'
 
         testImplementation platform("com.squareup.okhttp3:okhttp-bom:${okhttpBomVersion}")
         testImplementation "com.squareup.okhttp3:mockwebserver"

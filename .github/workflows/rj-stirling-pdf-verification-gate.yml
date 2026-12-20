@@ -1,0 +1,122 @@
+name: rj-Stirling-PDF Verification Gate
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rj-stirling-pdf-verification-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: rj-Stirling-PDF Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "22"
+
+      - name: Run PR evidence validator unit tests
+        run: node --test scripts/ci/verify-pr-evidence.test.mjs
+
+      - name: Validate PR body and diff policy
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s' "$PR_BODY" > /tmp/pr-body.md
+          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/pr.diff
+          node scripts/ci/verify-pr-evidence.mjs --pr-body /tmp/pr-body.md --diff /tmp/pr.diff
+
+  verification_gate:
+    name: rj-Stirling-PDF Verification Gate
+    needs: [policy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Require policy job success
+        if: needs.policy.result != 'success'
+        run: |
+          echo "Policy job did not succeed (result=${{ needs.policy.result }})."
+          exit 1
+
+      - name: Harden Runner
+        uses: step-security/harden-runner@20cf305ff2072d973412fa9b1e3a4f227bda3c76 # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "22"
+
+      - name: Verify Spotless Java formatting
+        run: STIRLING_FLAVOR=core ./gradlew spotlessCheck --no-daemon
+
+      - name: Run Architecture, Auth Guard & Feature Regression Tests
+        run: |
+          STIRLING_FLAVOR=core ./gradlew \
+            :common:test --tests "stirling.software.common.architecture.ArchitectureTest" \
+            :stirling-pdf:test --tests "stirling.software.SPDF.platform.auth.*" \
+            --no-daemon
+
+      - name: Export and verify machine-readable JSON test report
+        run: |
+          python3 - << 'EOF'
+          import glob, json, xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          for p in glob.glob("app/core/build/test-results/test/TEST-*.xml") + glob.glob("app/common/build/test-results/test/TEST-*.xml"):
+              root = ET.parse(p).getroot()
+              total += int(root.attrib.get("tests", 0))
+              failed += int(root.attrib.get("failures", 0)) + int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          report = {"total": total, "passed": total - failed - skipped, "failed": failed, "skipped": skipped}
+          with open("/tmp/ci-test-report.json", "w") as f:
+              json.dump(report, f, indent=2)
+          print(json.dumps(report))
+          EOF
+          node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/ci-test-report.json
+
+      - name: Verify multi-flavor core and proprietary builds
+        run: |
+          STIRLING_FLAVOR=core ./gradlew build -PnoSpotless -x test --no-daemon
+          STIRLING_FLAVOR=proprietary ./gradlew build -PnoSpotless -x test --no-daemon

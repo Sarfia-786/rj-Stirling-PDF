@@ -26,3 +26,11 @@
 
 # GHA (all users)
 /.github/** @Stirling-Tools/all @Ludy87 @balazs-szucs
+
+# rj-Stirling-PDF platform governance, CI gates, and canonical R43 modules
+/scripts/ci/** @Sarfia-786
+/ci/** @Sarfia-786
+/docs/engineering/** @Sarfia-786
+/core/** @Sarfia-786
+/app/core/src/main/java/stirling/software/SPDF/platform/** @Sarfia-786
+/.github/workflows/rj-stirling-pdf-verification-gate.yml @Sarfia-786

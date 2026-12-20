@@ -561,3 +561,12 @@ Before writing or editing Spring / Jackson / JDK code:
 Same goes for Jackson 3's API surface (renamed `ObjectMapper` builder methods, new
 `tools.jackson.databind` namespace) and JDK 25 preview features. Ground your code in this repo's
 actual imports, not what worked three years ago.
+
+## Production Verification & Fail-Closed Auth Gate (Standing Standard)
+
+Every feature, fix, and PR in `rj-Stirling-PDF` must follow the 4-layer production standard documented in `docs/engineering/verification.md`, `docs/engineering/controls.md`, and `CONTRIBUTING.md`:
+
+1. **Persistence (Layer 1)**: Normalized SQL DDL migration + JDBC-backed repository (`DataSource` compatible with both `core` and `proprietary` flavors) with primary keys, composite `(tenant_id, idempotency_key)` uniqueness, and optimistic locking (`version`).
+2. **Domain & Cryptography (Layer 2)**: Standard `SHA-256` / `HMAC-SHA256` / `AES-256-GCM` with constant-time `MessageDigest.isEqual` (never FNV-1a or MD5), per-tenant degraded-mode sets (never global cross-tenant mutable flags), server-measured latency, DAG cycle rejection, and immutable usage accounting.
+3. **Fail-Closed Auth & Tenant Boundary (Layer 3)**: All `/api/v2/rj_stirling_pdf/**` endpoints must authenticate exclusively through `PlatformAuthGuard` (`stirling.software.SPDF.platform.auth.PlatformAuthGuard`). Never trust unauthenticated `X-Tenant-Id`, `X-User-Id`, or `X-Roles` headers. Return `401` on missing/invalid tokens, `403` on cross-tenant or insufficient-role access, `400` on invalid input/cycles, and `409` on version or divergent idempotency conflicts.
+4. **UI & Verification Evidence (Layer 4)**: Accessible React/TypeScript components under `frontend/src/editor/core/` plus positive and negative JUnit 5 tests validated by `scripts/ci/verify-pr-evidence.mjs`. Never reference `Closes #5` or `Closes #6`; always use `Part of #5 (...)` or `Part of #6 (...)`.
