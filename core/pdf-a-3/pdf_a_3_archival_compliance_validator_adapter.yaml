@@ -1,0 +1,63 @@
+feature_id: R43-F04
+service: rj_stirling_pdf
+name: pdf_a_3_archival_compliance_validator
+version: 1.0.0
+base_path: /api/v2/rj_stirling_pdf/pdf-a-3-archival-compliance-validator
+event_type: com.signet.r43.pdf_a_3_archival_compliance_validator.v1
+auth:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  mode: fail_closed
+  raw_identity_headers_trusted: false
+persistence:
+  migration: V43_04__create_rj_stirling_pdf_core_f04_state_f04.sql
+  state_table: rj_stirling_pdf_core_f04_state_f04
+  audit_table: rj_stirling_pdf_core_f04_audit_f04
+  unique_constraints:
+    - [tenant_id, idempotency_key]
+  optimistic_locking_column: version
+  cascade_delete: true
+security:
+  ssrf_egress_protection:
+    require_https: true
+    block_loopback: true
+    block_rfc1918: true
+    block_link_local: true
+  audit_checksum_algorithm: SHA-256
+  webhook_signature_algorithm: HmacSHA256
+  constant_time_comparison: true
+degraded_mode:
+  scope: per_tenant
+  fallback_target_latency_ms: 35
+endpoints:
+  - method: POST
+    path: /validations
+    role_tier: WRITE
+    idempotent: true
+    responses: [201, 400, 401, 403, 409]
+  - method: GET
+    path: /validations/{id}
+    role_tier: READ
+    responses: [200, 401, 403, 404]
+  - method: PATCH
+    path: /validations/{id}/acknowledge
+    role_tier: WRITE
+    optimistic_lock: expectedVersion
+    responses: [200, 400, 401, 403, 404, 409]
+  - method: DELETE
+    path: /validations/{id}
+    role_tier: WRITE
+    cascading_delete: true
+    responses: [200, 401, 403, 404]
+  - method: GET
+    path: /validations/{id}/stream
+    role_tier: READ
+    content_type: text/event-stream
+    responses: [200, 401, 403, 404]
+  - method: GET
+    path: /usage
+    role_tier: READ
+    responses: [200, 401, 403]
+  - method: POST
+    path: /degraded-mode
+    role_tier: ADMIN
+    responses: [200, 400, 401, 403]
