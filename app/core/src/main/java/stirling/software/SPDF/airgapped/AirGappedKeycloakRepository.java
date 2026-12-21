@@ -78,18 +78,18 @@ public class AirGappedKeycloakRepository {
                             candidate.tenantId(), candidate.idempotencyKey());
 
             if (existingOpt.isPresent()) {
-                AirGappedPolicyRecord existing = existingOpt.get();
-                if (existing.payloadSha256().equals(candidate.payloadSha256())) {
-                    return new ProvisionOutcome(existing, true);
-                }
-                throw new PolicyConflictException(
-                        CODE_IDEMPOTENCY_CONFLICT,
-                        "Idempotency key already bound to a different payload for tenant "
-                                + candidate.tenantId());
+                return replayOrConflict(existingOpt.get(), candidate);
             }
 
-            if (dataSource != null) {
-                insertIntoDatabase(candidate);
+            if (dataSource != null && !insertIntoDatabase(candidate)) {
+                AirGappedPolicyRecord winner =
+                        findByTenantAndIdempotencyKeyInternal(
+                                        candidate.tenantId(), candidate.idempotencyKey())
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalStateException(
+                                                        "Policy insert collided without a matching idempotency key"));
+                return replayOrConflict(winner, candidate);
             }
 
             deletedPolicyIds.remove(candidate.id());
@@ -99,6 +99,17 @@ public class AirGappedKeycloakRepository {
         } finally {
             writeLock.unlock();
         }
+    }
+
+    private static ProvisionOutcome replayOrConflict(
+            AirGappedPolicyRecord existing, AirGappedPolicyRecord candidate) {
+        if (existing.payloadSha256().equals(candidate.payloadSha256())) {
+            return new ProvisionOutcome(existing, true);
+        }
+        throw new PolicyConflictException(
+                CODE_IDEMPOTENCY_CONFLICT,
+                "Idempotency key already bound to a different payload for tenant "
+                        + candidate.tenantId());
     }
 
     public Optional<AirGappedPolicyRecord> findById(String tenantId, String policyId) {
@@ -204,19 +215,18 @@ public class AirGappedKeycloakRepository {
             String sql =
                     "SELECT id FROM rj_stirling_pdf_core_f08_state_f08 "
                             + "WHERE tenant_id = ? AND idempotency_key = ?";
+            String id;
             try (Connection conn = dataSource.getConnection();
                     PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, tenantId);
                 ps.setString(2, idempotencyKey);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        return selectFromDatabaseById(tenantId, rs.getString("id"));
-                    }
+                    id = rs.next() ? rs.getString("id") : null;
                 }
-                return Optional.empty();
             } catch (SQLException ex) {
                 throw new IllegalStateException("Failed to query idempotency key", ex);
             }
+            return id == null ? Optional.empty() : selectFromDatabaseById(tenantId, id);
         }
         String existingId = idByTenantAndKey.get(compositeKey(tenantId, idempotencyKey));
         if (existingId == null || deletedPolicyIds.contains(existingId)) {
@@ -247,7 +257,7 @@ public class AirGappedKeycloakRepository {
         }
     }
 
-    private void insertIntoDatabase(AirGappedPolicyRecord record) {
+    private boolean insertIntoDatabase(AirGappedPolicyRecord record) {
         ensureMigratedSchema();
         String insertStateSql =
                 "INSERT INTO rj_stirling_pdf_core_f08_state_f08 ("
@@ -264,6 +274,7 @@ public class AirGappedKeycloakRepository {
         try (Connection conn = dataSource.getConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
+            boolean insertingState = true;
             try {
                 try (PreparedStatement ps = conn.prepareStatement(insertStateSql)) {
                     ps.setString(1, record.id());
@@ -283,6 +294,7 @@ public class AirGappedKeycloakRepository {
                     ps.setTimestamp(14, Timestamp.from(record.createdAt()));
                     ps.setTimestamp(15, Timestamp.from(record.updatedAt()));
                     ps.executeUpdate();
+                    insertingState = false;
                 }
 
                 try (PreparedStatement psAudit = conn.prepareStatement(insertAuditSql)) {
@@ -292,8 +304,13 @@ public class AirGappedKeycloakRepository {
                     }
                 }
                 conn.commit();
+                return true;
             } catch (SQLException ex) {
                 conn.rollback();
+                if (insertingState && "23505".equals(ex.getSQLState())) {
+                    // Another instance won the unique-key race. Retry the lookup after rollback.
+                    return false;
+                }
                 throw ex;
             } finally {
                 conn.setAutoCommit(originalAutoCommit);

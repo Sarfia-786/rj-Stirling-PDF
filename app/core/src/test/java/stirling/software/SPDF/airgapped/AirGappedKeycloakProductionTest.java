@@ -526,6 +526,126 @@ class AirGappedKeycloakProductionTest {
         assertTrue(first.verifyAuditChain(first.getPolicy(TENANT_A, created.id())));
     }
 
+    @Test
+    void idempotencyHeaderAcceptsRetryAndRejectsConflictingSources() {
+        var fixture = validProvisionRequest(TENANT_A, "legacy", "v1");
+        var request =
+                new ProvisionRealmRequest(
+                        TENANT_A, null, fixture.realmName(), "v1", true, fixture.plugins(), null);
+        var httpRequest = bearerRequest(operatorTokenA, TENANT_A);
+        httpRequest.addHeader("Idempotency-Key", "network-retry");
+        var created = controller.provisionPolicy(httpRequest, request);
+        assertEquals(201, created.getStatusCode().value());
+        var replay = controller.provisionPolicy(httpRequest, request);
+        assertEquals(200, replay.getStatusCode().value());
+        assertEquals(
+                ((AirGappedPolicyRecord) created.getBody().get("policy")).id(),
+                ((AirGappedPolicyRecord) replay.getBody().get("policy")).id());
+
+        assertEquals(400, controller.provisionPolicy(httpRequest, fixture).getStatusCode().value());
+        var duplicate = bearerRequest(operatorTokenA, TENANT_A);
+        duplicate.addHeader("Idempotency-Key", "network-retry");
+        duplicate.addHeader("Idempotency-Key", "different");
+        assertEquals(400, controller.provisionPolicy(duplicate, request).getStatusCode().value());
+
+        var otherTenant = bearerRequest(operatorTokenB, TENANT_B);
+        otherTenant.addHeader("Idempotency-Key", "network-retry");
+        var other =
+                new ProvisionRealmRequest(
+                        TENANT_B, null, fixture.realmName(), "v1", true, fixture.plugins(), null);
+        assertEquals(201, controller.provisionPolicy(otherTenant, other).getStatusCode().value());
+    }
+
+    private static <T> T beforeJdbcCall(
+            Class<T> type, T target, java.util.function.BiFunction<String, Object[], Object> hook) {
+        return type.cast(
+                java.lang.reflect.Proxy.newProxyInstance(
+                        type.getClassLoader(),
+                        new Class<?>[] {type},
+                        (proxy, method, args) -> {
+                            Object result = hook.apply(method.getName(), args);
+                            if (result != null) {
+                                return result;
+                            }
+                            try {
+                                return method.invoke(target, args);
+                            } catch (java.lang.reflect.InvocationTargetException ex) {
+                                throw ex.getCause();
+                            }
+                        }));
+    }
+
+    @Test
+    void concurrentJdbcProvisionsReturnOnePolicyAndOneReplay() throws Exception {
+        var database = new JdbcDataSource();
+        database.setURL("jdbc:h2:mem:f08-" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        var path = "/db/migration/V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql";
+        try (var conn = database.getConnection();
+                var migration =
+                        new InputStreamReader(
+                                getClass().getResourceAsStream(path), StandardCharsets.UTF_8)) {
+            RunScript.execute(conn, migration);
+        }
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        var coordinated =
+                beforeJdbcCall(
+                        javax.sql.DataSource.class,
+                        database,
+                        (name, args) -> {
+                            if (!name.equals("getConnection")) {
+                                return null;
+                            }
+                            try {
+                                return beforeJdbcCall(
+                                        java.sql.Connection.class,
+                                        database.getConnection(),
+                                        (call, sql) -> {
+                                            if (call.equals("prepareStatement")
+                                                    && ((String) sql[0])
+                                                            .startsWith(
+                                                                    "INSERT INTO rj_stirling_pdf_core_f08_state_f08")) {
+                                                try {
+                                                    barrier.await(
+                                                            5,
+                                                            java.util.concurrent.TimeUnit.SECONDS);
+                                                } catch (InterruptedException ex) {
+                                                    Thread.currentThread().interrupt();
+                                                    throw new IllegalStateException(ex);
+                                                } catch (java.util.concurrent.BrokenBarrierException
+                                                        | java.util.concurrent.TimeoutException
+                                                                ex) {
+                                                    throw new IllegalStateException(ex);
+                                                }
+                                            }
+                                            return null;
+                                        });
+                            } catch (java.sql.SQLException ex) {
+                                throw new IllegalStateException(ex);
+                            }
+                        });
+        String key = "configured-fixture-key-only-never-use-in-production";
+        var first =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(coordinated, objectMapper),
+                        objectMapper,
+                        key);
+        var second =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(coordinated, objectMapper),
+                        objectMapper,
+                        key);
+        var input = validProvisionRequest(TENANT_A, "shared-race", "v1");
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var left = executor.submit(() -> first.provisionPolicy(TENANT_A, "actor", input));
+            var right = executor.submit(() -> second.provisionPolicy(TENANT_A, "actor", input));
+            var one = left.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            var two = right.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(one.policy().id(), two.policy().id());
+            assertTrue(one.replayed() != two.replayed());
+            assertEquals(1, first.getPolicy(TENANT_A, one.policy().id()).auditTrail().size());
+        }
+    }
+
     private static MockHttpServletRequest bearerRequest(String token, String tenantHeader) {
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("Authorization", "Bearer " + token);

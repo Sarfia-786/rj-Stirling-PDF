@@ -73,11 +73,11 @@
     },
     "ProvisionRealmRequest": {
       "type": "object",
-      "required": ["tenantId", "idempotencyKey", "realmName", "abiVersion", "airGappedMode", "plugins"],
+      "required": ["tenantId", "realmName", "abiVersion", "airGappedMode", "plugins"],
       "additionalProperties": false,
       "properties": {
         "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Legacy field. Required if not sent as the Idempotency-Key header." },
         "realmName": { "type": "string", "minLength": 1, "maxLength": 128 },
         "abiVersion": { "$ref": "#/$defs/AbiVersion" },
         "airGappedMode": { "type": "boolean" },

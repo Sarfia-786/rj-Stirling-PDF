@@ -1,11 +1,6 @@
 package stirling.software.SPDF.airgapped;
 
-import java.io.IOException;
-import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
@@ -22,8 +17,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import jakarta.servlet.http.HttpServletRequest;
-
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedTenantUsage;
@@ -36,6 +29,13 @@ import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionRealmRe
 import stirling.software.SPDF.platform.auth.PlatformAuthException;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
 import stirling.software.SPDF.platform.auth.PlatformAuthPrincipal;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Fail-closed REST and SSE controller for Air-Gapped Enterprise Keycloak/ReBAC policy provisioning,
@@ -66,7 +66,10 @@ public class AirGappedKeycloakController {
             String expectedTenant = body == null ? null : body.tenantId();
             PlatformAuthPrincipal principal = authGuard.requireWrite(request, expectedTenant);
             ProvisionOutcome outcome =
-                    service.provisionPolicy(principal.tenantId(), principal.principalId(), body);
+                    service.provisionPolicy(
+                            principal.tenantId(),
+                            principal.principalId(),
+                            withIdempotencyKey(request, body));
             AirGappedPolicyRecord policy = outcome.policy();
 
             Map<String, Object> response = new LinkedHashMap<>();
@@ -102,6 +105,34 @@ public class AirGappedKeycloakController {
                     false,
                     correlationId);
         }
+    }
+
+    private static ProvisionRealmRequest withIdempotencyKey(
+            HttpServletRequest request, ProvisionRealmRequest body) {
+        if (body == null) {
+            throw new IllegalArgumentException("Provision request is required");
+        }
+        var values = request.getHeaders("Idempotency-Key");
+        if (values == null || !values.hasMoreElements()) {
+            return body;
+        }
+        String header = values.nextElement().trim();
+        if (values.hasMoreElements() || header.isEmpty() || header.indexOf(',') >= 0) {
+            throw new IllegalArgumentException("Supply one nonblank Idempotency-Key header");
+        }
+        if (body.idempotencyKey() != null
+                && !body.idempotencyKey().isBlank()
+                && !header.equals(body.idempotencyKey().trim())) {
+            throw new IllegalArgumentException("Idempotency-Key header and body disagree");
+        }
+        return new ProvisionRealmRequest(
+                body.tenantId(),
+                header,
+                body.realmName(),
+                body.abiVersion(),
+                body.airGappedMode(),
+                body.plugins(),
+                body.expectedPolicyDigest());
     }
 
     @GetMapping(value = "/policies/{id}", produces = MediaType.APPLICATION_JSON_VALUE)

@@ -31,3 +31,6 @@ Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` 
 | `GET` | `/policies/{id}/stream` | `requireRead` | Stream `text/event-stream` snapshot and audit transitions (`com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1`) |
 | `GET` | `/usage` | `requireRead` | Retrieve immutable per-tenant usage accounting snapshot |
 | `POST` | `/degraded-mode` | `requireAdmin` | Toggle per-tenant degraded manifest validation |
+
+
+Send an `Idempotency-Key` header (1–128 characters) for provisioning. Existing clients may continue sending the JSON `idempotencyKey` field; if both are present, the values must match. Repeated identical requests for the same tenant/key return the original policy. A different payload for that tenant/key returns 409.
