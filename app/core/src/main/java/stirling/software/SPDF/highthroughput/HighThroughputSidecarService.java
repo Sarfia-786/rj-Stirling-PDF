@@ -48,6 +48,10 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class HighThroughputSidecarService {
 
+    private static final int MAX_DAG_NODES = 64;
+    private static final int MAX_DAG_DEPENDENCIES_PER_NODE = 16;
+    private static final int MAX_DAG_EDGES = 256;
+
     public static final String EVENT_TYPE =
             "com.signet.r43.high_throughput_50_pdf_ops_grpc_sidecar.v1";
     private static final String GENESIS_HASH = "0".repeat(64);
@@ -298,7 +302,13 @@ public class HighThroughputSidecarService {
     }
 
     private List<DagNode> resolveDagNodes(ExecutePipelineRequest request) {
-        if (request.dag() != null && !request.dag().isEmpty()) {
+        if (request.dag() != null) {
+            if (request.operationId() != null) {
+                throw new IllegalArgumentException("Specify operationId or dag, not both");
+            }
+            if (request.dag().isEmpty()) {
+                throw new IllegalArgumentException("dag must contain at least one node");
+            }
             return request.dag();
         }
         if (request.operationId() == null || request.operationId().isBlank()) {
@@ -313,6 +323,9 @@ public class HighThroughputSidecarService {
     }
 
     private List<String> compileAndValidateDag(List<DagNode> nodes) {
+        if (nodes.size() > MAX_DAG_NODES) {
+            throw new IllegalArgumentException("dag must not exceed " + MAX_DAG_NODES + " nodes");
+        }
         Map<String, DagNode> byId = new LinkedHashMap<>();
         for (DagNode node : nodes) {
             if (node == null || node.nodeId() == null || node.nodeId().isBlank()) {
@@ -333,8 +346,20 @@ public class HighThroughputSidecarService {
             adj.put(id, new ArrayList<>());
         }
 
+        int edgeCount = 0;
         for (DagNode node : nodes) {
             List<String> deps = node.dependsOn() == null ? List.of() : node.dependsOn();
+            if (deps.size() > MAX_DAG_DEPENDENCIES_PER_NODE) {
+                throw new IllegalArgumentException(
+                        "Each DAG node must not exceed "
+                                + MAX_DAG_DEPENDENCIES_PER_NODE
+                                + " dependencies");
+            }
+            edgeCount += deps.size();
+            if (edgeCount > MAX_DAG_EDGES) {
+                throw new IllegalArgumentException(
+                        "dag must not exceed " + MAX_DAG_EDGES + " edges");
+            }
             Set<String> seen = new LinkedHashSet<>();
             for (String dep : deps) {
                 if (!byId.containsKey(dep)) {
@@ -345,10 +370,12 @@ public class HighThroughputSidecarService {
                     throw new IllegalArgumentException(
                             "DAG cycle detected: self-dependency on " + dep);
                 }
-                if (seen.add(dep)) {
-                    adj.get(dep).add(node.nodeId());
-                    inDegree.put(node.nodeId(), inDegree.get(node.nodeId()) + 1);
+                if (!seen.add(dep)) {
+                    throw new IllegalArgumentException(
+                            "DAG node " + node.nodeId() + " repeats dependency " + dep);
                 }
+                adj.get(dep).add(node.nodeId());
+                inDegree.put(node.nodeId(), inDegree.get(node.nodeId()) + 1);
             }
         }
 

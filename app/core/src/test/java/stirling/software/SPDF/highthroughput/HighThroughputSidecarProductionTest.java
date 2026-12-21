@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -205,6 +206,101 @@ class HighThroughputSidecarProductionTest {
                         .submitJob(authReq(token), "idem-unsupported", request)
                         .getStatusCode()
                         .value());
+    }
+
+    @Test
+    void acceptsA64StepPlanAndRejectsThe65thStep() {
+        String token =
+                tokenCodec.issueBearerToken(
+                        "tenant-a", "operator", Set.of("OPERATOR"), Duration.ofHours(1));
+        List<DagNode> steps = new ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            steps.add(
+                    new DagNode(
+                            "step-" + i,
+                            "rotate-pages",
+                            i == 0 ? List.of() : List.of("step-" + (i - 1)),
+                            Map.of()));
+        }
+        var accepted = controller.submitJob(authReq(token), "bounded", pipeline(steps));
+        assertEquals(200, accepted.getStatusCode().value());
+        assertEquals(
+                64,
+                assertInstanceOf(SidecarJobRecord.class, accepted.getBody())
+                        .executionOrder()
+                        .size());
+
+        steps.add(new DagNode("step-64", "rotate-pages", List.of("step-63"), Map.of()));
+        assertEquals(
+                400,
+                controller
+                        .submitJob(authReq(token), "oversized", pipeline(steps))
+                        .getStatusCode()
+                        .value());
+    }
+
+    @Test
+    void rejectsAmbiguousAndOverconnectedPlans() {
+        String token =
+                tokenCodec.issueBearerToken(
+                        "tenant-a", "operator", Set.of("OPERATOR"), Duration.ofHours(1));
+        var request =
+                new ExecutePipelineRequest(
+                        "rotate-pages",
+                        List.of(new DagNode("a", "rotate-pages", List.of(), Map.of())),
+                        samplePdfBase64,
+                        Map.of());
+        assertEquals(
+                400,
+                controller.submitJob(authReq(token), "ambiguous", request).getStatusCode().value());
+
+        List<DagNode> nodes = new ArrayList<>();
+        List<String> roots = new ArrayList<>();
+        for (int i = 0; i < 17; i++) {
+            roots.add("root-" + i);
+            nodes.add(new DagNode(roots.getLast(), "rotate-pages", List.of(), Map.of()));
+        }
+        List<DagNode> fanIn = new ArrayList<>(nodes);
+        fanIn.add(new DagNode("too-connected", "rotate-pages", List.copyOf(roots), Map.of()));
+        assertEquals(
+                400,
+                controller
+                        .submitJob(authReq(token), "fan-in", pipeline(fanIn))
+                        .getStatusCode()
+                        .value());
+
+        nodes.add(
+                new DagNode(
+                        "duplicate-edge", "rotate-pages", List.of("root-0", "root-0"), Map.of()));
+        assertEquals(
+                400,
+                controller
+                        .submitJob(authReq(token), "duplicate-edge", pipeline(nodes))
+                        .getStatusCode()
+                        .value());
+
+        nodes.removeLast();
+        List<String> dependencies = List.copyOf(roots.subList(0, 16));
+        for (int i = 0; i < 16; i++) {
+            nodes.add(new DagNode("leaf-" + i, "rotate-pages", dependencies, Map.of()));
+        }
+        assertEquals(
+                200,
+                controller
+                        .submitJob(authReq(token), "edge-limit", pipeline(nodes))
+                        .getStatusCode()
+                        .value());
+        nodes.add(new DagNode("too-many-edges", "rotate-pages", List.of("root-0"), Map.of()));
+        assertEquals(
+                400,
+                controller
+                        .submitJob(authReq(token), "over-edge-limit", pipeline(nodes))
+                        .getStatusCode()
+                        .value());
+    }
+
+    private ExecutePipelineRequest pipeline(List<DagNode> nodes) {
+        return new ExecutePipelineRequest(null, nodes, samplePdfBase64, Map.of());
     }
 
     private static MockHttpServletRequest authReq(String token) {
