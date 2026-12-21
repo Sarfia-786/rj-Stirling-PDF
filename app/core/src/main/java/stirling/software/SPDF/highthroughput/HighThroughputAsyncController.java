@@ -104,6 +104,7 @@ final class HighThroughputAsyncController {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
                     .header("X-Accel-Buffering", "no")
+                    .header("X-Content-Type-Options", "nosniff")
                     .contentType(MediaType.TEXT_EVENT_STREAM)
                     .body(emitter);
         } catch (PlatformAuthException ex) {

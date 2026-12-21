@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -42,7 +43,7 @@ afterEach(() => {
 });
 
 describe("HighThroughputSidecarPanel", () => {
-  it("uploads the selected bytes, follows queue states and downloads the authenticated result", async () => {
+  it("uploads and downloads real file bytes when the status stream disconnects", async () => {
     const artifact = new Blob(["%PDF-1.7\nresult"], {
       type: "application/pdf",
     });
@@ -54,6 +55,11 @@ describe("HighThroughputSidecarPanel", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(catalog())
       .mockResolvedValueOnce(queued())
+      .mockResolvedValueOnce(
+        new Response(":keep-alive\n\n", {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      )
       .mockResolvedValueOnce(
         Response.json({ id: "job-1", state: "RUNNING", resultId: null }),
       )
@@ -107,6 +113,7 @@ describe("HighThroughputSidecarPanel", () => {
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
       "/sidecar/catalog",
       "/sidecar/async-jobs",
+      "/sidecar/async-jobs/job-1/events",
       "/sidecar/async-jobs/job-1",
       "/sidecar/async-jobs/job-1",
       "/sidecar/jobs/result-1/artifact",
@@ -116,6 +123,66 @@ describe("HighThroughputSidecarPanel", () => {
         "Bearer test-tenant",
       );
     }
+  });
+
+  it("shows authenticated live updates without polling or accepting another job's status", async () => {
+    const encoder = new TextEncoder();
+    let send: (text: string) => void = () => {};
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        send = (text) => controller.enqueue(encoder.encode(text));
+      },
+      cancel,
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(catalog())
+      .mockResolvedValueOnce(queued())
+      .mockResolvedValueOnce(
+        new Response(body, {
+          headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <HighThroughputSidecarPanel
+        authToken="test-tenant"
+        apiBaseUrl="/sidecar"
+      />,
+    );
+    await pickFile(pdf());
+    fireEvent.click(run());
+    await screen.findByText("Queued");
+
+    await act(async () => {
+      send(
+        'event:status\r\ndata:{"id":"other","state":"COMPLETED","resultId":"wrong"}\r\n\r\n',
+      );
+      send("event:status\ndata:invalid-json\n\n");
+      send('event:status\r\ndata:{"id":"job-1","state":"RUN');
+    });
+    expect(screen.queryByRole("button", { name: "Download PDF" })).toBeNull();
+    await act(async () => {
+      send('NING","resultId":null}\r\n\r');
+      send("\n");
+    });
+    await screen.findByText("Processing PDF");
+    await act(async () => {
+      send(
+        'event:status\ndata: {"id":"job-1","state":"COMPLETED","resultId":"result-1"}\n\n',
+      );
+    });
+    await screen.findByRole("button", { name: "Download PDF" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/sidecar/catalog",
+      "/sidecar/async-jobs",
+      "/sidecar/async-jobs/job-1/events",
+    ]);
+    const headers = new Headers(fetchMock.mock.calls[2][1]?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer test-tenant");
+    expect(headers.get("Accept")).toBe("text/event-stream");
   });
 
   it("does not submit an empty file", async () => {

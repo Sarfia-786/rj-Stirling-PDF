@@ -293,6 +293,7 @@ class HighThroughputJobQueueTest {
                                 .andReturn()
                                 .getResponse();
                 assertTrue(snapshot.getContentType().startsWith("text/event-stream"));
+                assertEquals("nosniff", snapshot.getHeader("X-Content-Type-Options"));
                 var updates = snapshot.getContentAsString();
                 assertTrue(updates.contains("event:status"));
                 assertTrue(updates.contains("\"state\":\"QUEUED\""));

@@ -44,6 +44,64 @@ function isPending(status: JobStatus) {
   return status.state === "QUEUED" || status.state === "RUNNING";
 }
 
+function eventStatus(frame: string, expectedId: string): JobStatus | null {
+  const lines = frame.split(/\r?\n/);
+  if (!lines.some((line) => /^event: ?status$/.test(line))) return null;
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /, ""))
+    .join("\n");
+  try {
+    const value = JSON.parse(data) as Partial<JobStatus> | null;
+    if (!value || value.id !== expectedId) return null;
+    const { id, state, resultId } = value;
+    if (state === "COMPLETED" && typeof resultId === "string" && resultId) {
+      return { id, state, resultId };
+    }
+    if (state === "QUEUED" || state === "RUNNING" || state === "FAILED") {
+      return { id, state, resultId: null };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function readJobEvents(
+  stream: ReadableStream<Uint8Array>,
+  id: string,
+  signal: AbortSignal,
+  onBytes: () => void,
+  onStatus: (status: JobStatus) => void,
+) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (!signal.aborted) {
+      const chunk = await reader.read();
+      if (chunk.done || signal.aborted) return;
+      onBytes();
+      buffer += decoder.decode(chunk.value, { stream: true });
+      let boundary = /\r?\n\r?\n/.exec(buffer);
+      while (boundary) {
+        if (boundary.index > 16_384) return;
+        const status = eventStatus(buffer.slice(0, boundary.index), id);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        if (status) {
+          onStatus(status);
+          if (!isPending(status)) return;
+        }
+        boundary = /\r?\n\r?\n/.exec(buffer);
+      }
+      if (buffer.length > 16_384) return;
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export function HighThroughputSidecarPanel({
   authToken,
   apiBaseUrl = DEFAULT_BASE,
@@ -137,11 +195,16 @@ export function HighThroughputSidecarPanel({
     }
   };
 
-  const request = (path: string, signal: AbortSignal, init?: RequestInit) =>
+  const request = (
+    path: string,
+    signal: AbortSignal,
+    init?: RequestInit,
+    timeoutMs = 15_000,
+  ) =>
     fetch(`${apiBaseUrl}${path}`, {
       ...init,
       headers: { Authorization: `Bearer ${authToken}`, ...init?.headers },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       redirect: "error",
       cache: "no-store",
     });
@@ -169,6 +232,51 @@ export function HighThroughputSidecarPanel({
     if (!signal.aborted && isPending(status)) {
       throw new Error("The job is still active. Check its status again.");
     }
+  };
+
+  const follow = async (initial: JobStatus, signal: AbortSignal) => {
+    if (!isPending(initial) || signal.aborted) return;
+    let latest = initial;
+    const controller = new AbortController();
+    const streamSignal = AbortSignal.any([signal, controller.signal]);
+    let idleTimer: number;
+    const refreshIdleTimer = () => {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => controller.abort(), 15_000);
+    };
+    idleTimer = window.setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await request(
+        `/async-jobs/${encodeURIComponent(initial.id)}/events`,
+        streamSignal,
+        { headers: { Accept: "text/event-stream" } },
+        125_000,
+      );
+      const contentType = response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        .trim();
+      if (response.ok && contentType === "text/event-stream" && response.body) {
+        await readJobEvents(
+          response.body,
+          initial.id,
+          streamSignal,
+          refreshIdleTimer,
+          (status) => {
+            latest = status;
+            setJob(status);
+          },
+        );
+      } else {
+        await response.body?.cancel();
+      }
+    } catch {
+      // The status endpoint also works when a proxy blocks or interrupts the stream.
+    } finally {
+      window.clearTimeout(idleTimer);
+      controller.abort();
+    }
+    if (!signal.aborted) await poll(latest, signal);
   };
 
   const submit = () =>
@@ -201,7 +309,7 @@ export function HighThroughputSidecarPanel({
       const status = (await response.json()) as JobStatus;
       if (signal.aborted) return;
       setJob(status);
-      await poll(status, signal);
+      await follow(status, signal);
     });
 
   const download = (resultId: string) =>
@@ -302,7 +410,7 @@ export function HighThroughputSidecarPanel({
           {isPending(job) && !busy && (
             <button
               type="button"
-              onClick={() => void withRequest((signal) => poll(job, signal))}
+              onClick={() => void withRequest((signal) => follow(job, signal))}
             >
               Check job status
             </button>
