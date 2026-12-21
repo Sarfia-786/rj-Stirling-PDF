@@ -38,12 +38,14 @@ class CertEsignProductionTest {
     private CertEsignController controller;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         tokenCodec = new PlatformTokenCodec("r43-f06-prod-test-secret-key-32-bytes", mapper);
         PlatformAuthGuard guard = new PlatformAuthGuard(tokenCodec);
         CertEsignRepository repo = new CertEsignRepository((javax.sql.DataSource) null);
-        service = new CertEsignService(repo, mapper);
+        var generator = java.security.KeyPairGenerator.getInstance("EC");
+        generator.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        service = new CertEsignService(repo, mapper, generator.generateKeyPair());
         controller = new CertEsignController(service, guard, mapper);
     }
 
@@ -52,6 +54,22 @@ class CertEsignProductionTest {
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("Authorization", "Bearer " + token);
         return req;
+    }
+
+    @Test
+    void productionBridgeWithoutApprovedSignerRejectsWithoutWritingARecord() {
+        var mapper = new ObjectMapper();
+        var guard = new PlatformAuthGuard(tokenCodec);
+        var repository = new CertEsignRepository((javax.sql.DataSource) null);
+        var production =
+                new CertEsignController(new CertEsignService(repository, mapper), guard, mapper);
+        var input =
+                new SignEnvelopeRequest(SAMPLE_PDF_B64, "Local Test", null, Set.of(), "Contract");
+        var request = authReq("tenant-alpha", "alice", Set.of("OPERATOR"));
+        var response = production.signEnvelope(request, "not-signed", input);
+        assertEquals(503, response.getStatusCode().value());
+        assertTrue(
+                repository.findByTenantAndIdempotencyKey("tenant-alpha", "not-signed").isEmpty());
     }
 
     @Test
@@ -70,7 +88,7 @@ class CertEsignProductionTest {
         assertEquals(201, created.getStatusCode().value());
         CertEsignRecord rec = (CertEsignRecord) created.getBody().get("envelope");
         assertNotNull(rec);
-        assertEquals("SIGNED", rec.state());
+        assertEquals("DETACHED_RECEIPT", rec.state());
         assertEquals("SHA256withECDSA", rec.signatureAlgorithm());
         assertEquals(1L, rec.version());
         assertTrue(rec.latencyMs() >= 1L);
@@ -103,7 +121,8 @@ class CertEsignProductionTest {
         ResponseEntity<Map<String, Object>> queryRes =
                 controller.federatedQuery(
                         opReq,
-                        new FederatedQueryRequest("alice", Set.of("r33"), Set.of("SIGNED"), 10));
+                        new FederatedQueryRequest(
+                                "alice", Set.of("r33"), Set.of("DETACHED_RECEIPT"), 10));
         assertEquals(200, queryRes.getStatusCode().value());
         assertEquals(1, queryRes.getBody().get("count"));
 
@@ -114,12 +133,20 @@ class CertEsignProductionTest {
         assertTrue(sseBody.contains(CertEsignService.EVENT_TYPE));
         assertTrue(sseBody.contains(rec.auditChecksum()));
 
+        assertEquals(
+                503,
+                controller
+                        .updateState(
+                                opReq,
+                                rec.id(),
+                                new UpdateEnvelopeStateRequest(1L, "COUNTERSIGNED", "Counter"))
+                        .getStatusCode()
+                        .value());
+
         // Optimistic lock update + stale version 409
         ResponseEntity<Map<String, Object>> updated =
                 controller.updateState(
-                        opReq,
-                        rec.id(),
-                        new UpdateEnvelopeStateRequest(1L, "COUNTERSIGNED", "Counter"));
+                        opReq, rec.id(), new UpdateEnvelopeStateRequest(1L, "REVOKED", "Revoke"));
         assertEquals(200, updated.getStatusCode().value());
         assertEquals(2L, ((CertEsignRecord) updated.getBody().get("envelope")).version());
 
@@ -157,12 +184,9 @@ class CertEsignProductionTest {
         MockHttpServletRequest opBeta = authReq("tenant-beta", "b-op", Set.of("OPERATOR"));
         assertEquals(200, controller.setDegradedMode(adminAlpha, true).getStatusCode().value());
 
-        CertEsignRecord alphaRec =
-                (CertEsignRecord)
-                        controller
-                                .signEnvelope(opAlpha, "idem-deg-1", signReq)
-                                .getBody()
-                                .get("envelope");
+        assertEquals(
+                503,
+                controller.signEnvelope(opAlpha, "idem-deg-1", signReq).getStatusCode().value());
         CertEsignRecord betaRec =
                 (CertEsignRecord)
                         controller
@@ -170,17 +194,15 @@ class CertEsignProductionTest {
                                 .getBody()
                                 .get("envelope");
 
-        assertTrue(alphaRec.degradedFallbackUsed());
-        assertEquals("SIGNED_OFFLINE_FALLBACK", alphaRec.state());
         assertFalse(betaRec.degradedFallbackUsed());
-        assertEquals("SIGNED", betaRec.state());
+        assertEquals("DETACHED_RECEIPT", betaRec.state());
 
         // Cross-tenant read -> 404 (isolated) and header mismatch -> 403
-        assertEquals(404, controller.getEnvelope(opBeta, alphaRec.id()).getStatusCode().value());
+        assertEquals(404, controller.getEnvelope(opAlpha, betaRec.id()).getStatusCode().value());
         MockHttpServletRequest mismatchedHdr = authReq("tenant-alpha", "a-op", Set.of("OPERATOR"));
         mismatchedHdr.addHeader("X-Tenant-Id", "tenant-beta");
         assertEquals(
-                403, controller.getEnvelope(mismatchedHdr, alphaRec.id()).getStatusCode().value());
+                403, controller.getEnvelope(mismatchedHdr, betaRec.id()).getStatusCode().value());
 
         // Invalid non-PDF payload -> 400
         SignEnvelopeRequest badPdf =
@@ -192,7 +214,7 @@ class CertEsignProductionTest {
                         Set.of(),
                         "Bad");
         assertEquals(
-                400, controller.signEnvelope(opAlpha, "idem-bad", badPdf).getStatusCode().value());
+                400, controller.signEnvelope(opBeta, "idem-bad", badPdf).getStatusCode().value());
 
         // Usage counters tracked per tenant
         ResponseEntity<Map<String, Object>> usageRes = controller.getUsage(opAlpha);

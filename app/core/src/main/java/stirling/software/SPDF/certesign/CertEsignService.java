@@ -3,10 +3,8 @@ package stirling.software.SPDF.certesign;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.Signature;
-import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -51,7 +49,7 @@ public class CertEsignService {
 
     private final CertEsignRepository repository;
     private final ObjectMapper objectMapper;
-    private final KeyPair signingKeyPair;
+    private final KeyPair detachedReceiptTestKey;
     private final Set<String> degradedTenants = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, UsageCounters> usageByTenant =
             new ConcurrentHashMap<>();
@@ -64,9 +62,23 @@ public class CertEsignService {
 
     @Autowired
     public CertEsignService(CertEsignRepository repository, ObjectMapper objectMapper) {
+        this(repository, objectMapper, null);
+    }
+
+    // Explicit local test seam only. Spring never creates or injects a signing key here.
+    CertEsignService(
+            CertEsignRepository repository,
+            ObjectMapper objectMapper,
+            KeyPair detachedReceiptTestKey) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
-        this.signingKeyPair = generateEcKeyPair();
+        this.detachedReceiptTestKey = detachedReceiptTestKey;
+    }
+
+    static final class SigningUnavailableException extends RuntimeException {
+        SigningUnavailableException(String message) {
+            super(message);
+        }
     }
 
     public boolean isTenantDegraded(String tenantId) {
@@ -98,6 +110,10 @@ public class CertEsignService {
             throw new IllegalArgumentException("pdfBase64 and signerCn are required");
         }
 
+        if (detachedReceiptTestKey == null || isTenantDegraded(tenantId)) {
+            throw new SigningUnavailableException(
+                    "Certificate-backed signing requires an approved provider and is unavailable");
+        }
         byte[] docBytes;
         try {
             docBytes = Base64.getDecoder().decode(request.pdfBase64().trim());
@@ -125,7 +141,6 @@ public class CertEsignService {
             return prev;
         }
 
-        boolean degraded = isTenantDegraded(tenantId);
         String documentSha256 = sha256Hex(docBytes);
         String certFingerprint =
                 sha256Hex(
@@ -148,20 +163,20 @@ public class CertEsignService {
 
         String h1 =
                 chainChecksum(
-                        GENESIS_HASH, recordId, tenantId, 1, "VERIFIED_CERT", certFingerprint);
+                        GENESIS_HASH, recordId, tenantId, 1, "RECEIPT_PREPARED", certFingerprint);
         CertEsignAuditTransition t1 =
                 new CertEsignAuditTransition(
                         UUID.randomUUID().toString(),
                         recordId,
                         tenantId,
                         1,
-                        "VERIFIED_CERT",
+                        "RECEIPT_PREPARED",
                         GENESIS_HASH,
                         h1,
                         EVENT_TYPE,
                         now);
 
-        String finalState = degraded ? "SIGNED_OFFLINE_FALLBACK" : "SIGNED";
+        String finalState = "DETACHED_RECEIPT";
         String h2 = chainChecksum(h1, recordId, tenantId, 2, finalState, signatureHex);
         CertEsignAuditTransition t2 =
                 new CertEsignAuditTransition(
@@ -191,7 +206,7 @@ public class CertEsignService {
                         SIG_ALG,
                         normalizedTags,
                         h2,
-                        degraded,
+                        false,
                         latencyMs,
                         now,
                         now,
@@ -208,6 +223,10 @@ public class CertEsignService {
     }
 
     public boolean verifyEnvelopeSignature(String tenantId, String id) {
+        if (detachedReceiptTestKey == null) {
+            throw new SigningUnavailableException(
+                    "Certificate-backed verification requires an approved provider and is unavailable");
+        }
         Optional<CertEsignRecord> opt = repository.findByTenantAndId(tenantId, id);
         if (opt.isEmpty()) {
             return false;
@@ -302,6 +321,10 @@ public class CertEsignService {
                 || !ALLOWED_STATES.contains(req.targetState())) {
             throw new IllegalArgumentException("targetState must be one of " + ALLOWED_STATES);
         }
+        if ("COUNTERSIGNED".equals(req.targetState())) {
+            throw new SigningUnavailableException(
+                    "A metadata update cannot create a countersignature");
+        }
         Optional<CertEsignRecord> existing = repository.findByTenantAndId(tenantId, id);
         if (existing.isEmpty()) {
             return Optional.empty();
@@ -381,7 +404,7 @@ public class CertEsignService {
     private String signEcdsaHex(String material) {
         try {
             Signature sig = Signature.getInstance(SIG_ALG);
-            sig.initSign(signingKeyPair.getPrivate());
+            sig.initSign(detachedReceiptTestKey.getPrivate());
             sig.update(material.getBytes(StandardCharsets.UTF_8));
             return toHex(sig.sign());
         } catch (GeneralSecurityException ex) {
@@ -392,21 +415,11 @@ public class CertEsignService {
     private boolean verifyEcdsaHex(String material, String signatureHex) {
         try {
             Signature sig = Signature.getInstance(SIG_ALG);
-            sig.initVerify(signingKeyPair.getPublic());
+            sig.initVerify(detachedReceiptTestKey.getPublic());
             sig.update(material.getBytes(StandardCharsets.UTF_8));
             return sig.verify(fromHex(signatureHex));
         } catch (GeneralSecurityException | IllegalArgumentException ex) {
             return false;
-        }
-    }
-
-    private static KeyPair generateEcKeyPair() {
-        try {
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
-            kpg.initialize(new ECGenParameterSpec("secp256r1"));
-            return kpg.generateKeyPair();
-        } catch (GeneralSecurityException ex) {
-            throw new IllegalStateException("EC secp256r1 unavailable", ex);
         }
     }
 

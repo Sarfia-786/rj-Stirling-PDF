@@ -11,7 +11,7 @@ auth:
     write: [OPERATOR, EDITOR, ADMIN, OWNER]
     admin: [ADMIN, OWNER]
 algorithms:
-  signing: SHA256withECDSA (secp256r1)
+  signing: unavailable without an approved provider
   digest: SHA-256
   federated_query: Reciprocal Rank Fusion (k=60) with tenant predicate pushdown and tag intersection
 endpoints:

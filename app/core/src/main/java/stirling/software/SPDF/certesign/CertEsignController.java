@@ -71,6 +71,9 @@ public class CertEsignController {
             return ResponseEntity.status(201)
                     .cacheControl(CacheControl.noStore())
                     .body(envelopeResponse(record, correlationId));
+        } catch (CertEsignService.SigningUnavailableException ex) {
+            return errorResponse(
+                    503, "SIGNING_PROVIDER_UNAVAILABLE", ex.getMessage(), false, correlationId);
         } catch (PlatformAuthException ex) {
             return authGuard.toErrorResponse(ex, correlationId);
         } catch (CertEsignRepository.ConflictException ex) {
@@ -118,6 +121,9 @@ public class CertEsignController {
             body.put("correlationId", correlationId);
             body.put("timestamp", Instant.now().toString());
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+        } catch (CertEsignService.SigningUnavailableException ex) {
+            return errorResponse(
+                    503, "SIGNING_PROVIDER_UNAVAILABLE", ex.getMessage(), false, correlationId);
         } catch (PlatformAuthException ex) {
             return authGuard.toErrorResponse(ex, correlationId);
         }
@@ -168,6 +174,9 @@ public class CertEsignController {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
                     .body(envelopeResponse(updated.get(), correlationId));
+        } catch (CertEsignService.SigningUnavailableException ex) {
+            return errorResponse(
+                    503, "SIGNING_PROVIDER_UNAVAILABLE", ex.getMessage(), false, correlationId);
         } catch (PlatformAuthException ex) {
             return authGuard.toErrorResponse(ex, correlationId);
         } catch (CertEsignRepository.ConflictException ex) {

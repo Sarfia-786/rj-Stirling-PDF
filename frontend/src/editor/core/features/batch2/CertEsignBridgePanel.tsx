@@ -95,14 +95,14 @@ export const CertEsignBridgePanel: React.FC<CertEsignBridgePanelProps> = ({
         <h2>Cryptographic Cert &amp; R33 E-Sign Bridge (R43-F06)</h2>
         {usage?.degradedModeActive && (
           <span role="status" aria-live="polite" style={{ color: '#9a6700', fontWeight: 600 }}>
-            Degraded Mode Active (Offline Signing Fallback)
+            Degraded mode active. Signing is unavailable.
           </span>
         )}
       </header>
 
       <div style={{ display: 'flex', gap: 8, margin: '12px 0' }}>
         <label htmlFor="r43-f06-query" className="sr-only">
-          Filter signed envelopes
+          Filter envelope records
         </label>
         <input
           id="r43-f06-query"
