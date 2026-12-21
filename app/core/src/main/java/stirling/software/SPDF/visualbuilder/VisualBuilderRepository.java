@@ -14,7 +14,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
@@ -75,7 +74,7 @@ public class VisualBuilderRepository {
             """;
 
     private final ObjectProvider<DataSource> dataSourceProvider;
-    private final AtomicBoolean schemaInitialized = new AtomicBoolean(false);
+    private volatile boolean schemaInitialized;
     private final Object mirrorLock = new Object();
     private final ConcurrentHashMap<String, StoredPipelineRow> mirrorRowsById =
             new ConcurrentHashMap<>();
@@ -524,17 +523,45 @@ public class VisualBuilderRepository {
 
     private Connection openInitializedConnection(DataSource ds) throws SQLException {
         Connection conn = ds.getConnection();
-        if (schemaInitialized.compareAndSet(false, true)) {
-            try (Statement stmt = conn.createStatement()) {
+        try {
+            if (!schemaInitialized) {
+                initializeSchema(conn);
+            }
+            return conn;
+        } catch (SQLException ex) {
+            try {
+                conn.close();
+            } catch (SQLException closeError) {
+                ex.addSuppressed(closeError);
+            }
+            throw ex;
+        }
+    }
+
+    private synchronized void initializeSchema(Connection conn) throws SQLException {
+        if (schemaInitialized) {
+            return;
+        }
+        try (Statement stmt = conn.createStatement()) {
+            try {
+                stmt.execute(
+                        """
+                        SELECT pipeline.id, audit.id
+                          FROM rj_stirling_pdf_core_f03_state_f03 pipeline
+                          CROSS JOIN rj_stirling_pdf_core_f03_audit_f03 audit
+                         WHERE 1 = 0
+                        """);
+            } catch (SQLException probeFailure) {
+                String state = probeFailure.getSQLState();
+                // Only a missing table can trigger the local schema bootstrap.
+                if (!"42P01".equals(state) && !"42S02".equals(state) && !"42S04".equals(state)) {
+                    throw probeFailure;
+                }
                 stmt.execute(DDL_STATE_TABLE);
                 stmt.execute(DDL_AUDIT_TABLE);
-            } catch (SQLException ex) {
-                schemaInitialized.set(false);
-                conn.close();
-                throw ex;
             }
+            schemaInitialized = true;
         }
-        return conn;
     }
 
     private static void bindAuditInsert(PreparedStatement ps, PipelineAuditEntry entry)
