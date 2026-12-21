@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from "react";
 
 export interface ZeroKnowledgeRecord {
   id: string;
@@ -29,7 +29,8 @@ interface ZeroKnowledgeRamPanelProps {
   authToken: string;
 }
 
-const DEFAULT_BASE = '/api/v2/rj_stirling_pdf/zero-knowledge-ram-only-processing';
+const DEFAULT_BASE =
+  "/api/v2/rj_stirling_pdf/zero-knowledge-ram-only-processing";
 
 export const ZeroKnowledgeRamPanel: React.FC<ZeroKnowledgeRamPanelProps> = ({
   apiBaseUrl = DEFAULT_BASE,
@@ -58,7 +59,9 @@ export const ZeroKnowledgeRamPanel: React.FC<ZeroKnowledgeRamPanelProps> = ({
       setUsage(usageJson.usage ?? null);
       setSessions(Array.isArray(listJson.sessions) ? listJson.sessions : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load RAM-only sessions');
+      setError(
+        err instanceof Error ? err.message : "Unable to load RAM-only sessions",
+      );
     } finally {
       setLoading(false);
     }
@@ -72,21 +75,36 @@ export const ZeroKnowledgeRamPanel: React.FC<ZeroKnowledgeRamPanelProps> = ({
     <section
       aria-label="Zero-Knowledge RAM-Only Processing"
       data-testid="r43-f07-panel"
-      style={{ padding: 16, border: '1px solid #d0d7de', borderRadius: 8 }}
+      style={{ padding: 16, border: "1px solid #d0d7de", borderRadius: 8 }}
     >
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <header
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+        }}
+      >
         <h2>Zero-Knowledge RAM-Only Processing (R43-F07)</h2>
         {usage?.degradedModeActive && (
-          <span role="status" aria-live="polite" style={{ color: '#9a6700', fontWeight: 600 }}>
-            Degraded Mode Active (Local Queue Fallback)
+          <span
+            role="status"
+            aria-live="polite"
+            style={{ color: "#9a6700", fontWeight: 600 }}
+          >
+            Degraded mode active (local processing only)
           </span>
         )}
       </header>
 
+      <p>
+        Webhook delivery is not configured. Buffer counts do not prove that
+        every copy was erased.
+      </p>
+
       {loading && <p role="status">Loading zero-knowledge RAM sessions...</p>}
 
       {!loading && error && (
-        <div role="alert" style={{ color: '#cf222e' }}>
+        <div role="alert" style={{ color: "#cf222e" }}>
           <p>{error}</p>
           <button type="button" onClick={() => void loadData()}>
             Retry
@@ -95,18 +113,14 @@ export const ZeroKnowledgeRamPanel: React.FC<ZeroKnowledgeRamPanelProps> = ({
       )}
 
       {!loading && !error && usage && (
-        <dl style={{ display: 'flex', gap: 16 }}>
+        <dl style={{ display: "flex", gap: 16 }}>
           <div>
             <dt>Sessions</dt>
             <dd>{usage.totalSessionsProcessed}</dd>
           </div>
           <div>
-            <dt>Zeroized Bytes</dt>
+            <dt>Tracked buffer bytes cleared</dt>
             <dd>{usage.totalZeroizedBytes}</dd>
-          </div>
-          <div>
-            <dt>Circuit Trips</dt>
-            <dd>{usage.circuitBreakerTrips}</dd>
           </div>
         </dl>
       )}
@@ -119,8 +133,8 @@ export const ZeroKnowledgeRamPanel: React.FC<ZeroKnowledgeRamPanelProps> = ({
         <ul>
           {sessions.map((s) => (
             <li key={s.id}>
-              <strong>{s.state}</strong> — {s.cipherAlgorithm} ({s.zeroizedBytes}B zeroized, circuit:{' '}
-              {s.circuitState}, backoff: {s.backoffMs}ms)
+              <strong>{s.state}</strong> ({s.zeroizedBytes} tracked buffer bytes
+              cleared)
             </li>
           ))}
         </ul>

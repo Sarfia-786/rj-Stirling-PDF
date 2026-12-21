@@ -6,14 +6,22 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+
+import javax.sql.DataSource;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.h2.tools.RunScript;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
@@ -56,7 +64,7 @@ class ZeroKnowledgeProductionTest {
     }
 
     @Test
-    void ramEncryptionZeroizationCircuitBreakerSseAndOptimisticLifecycle() {
+    void ramEncryptionCleanupSseAndOptimisticLifecycle() {
         MockHttpServletRequest opReq = authReq("tenant-zk-a", "alice", Set.of("OPERATOR"));
         RamProcessRequest procReq =
                 new RamProcessRequest(SAMPLE_PDF_B64, "https://hooks.example.com/zk", false, 0);
@@ -70,9 +78,9 @@ class ZeroKnowledgeProductionTest {
         assertEquals("AES/GCM/NoPadding", rec.cipherAlgorithm());
         assertNotEquals(rec.plaintextSha256(), rec.ciphertextSha256());
         assertTrue(rec.zeroizedBytes() > 32L);
-        assertEquals("CLOSED", rec.circuitState());
-        assertEquals("CLOUDEVENT_DISPATCHED", rec.webhookStatus());
-        assertTrue(rec.backoffMs() >= 250L);
+        assertEquals("DISABLED", rec.circuitState());
+        assertEquals("NOT_CONFIGURED", rec.webhookStatus());
+        assertEquals(0L, rec.backoffMs());
 
         // Idempotent replay + divergent conflict 409
         ResponseEntity<Map<String, Object>> replay =
@@ -85,38 +93,19 @@ class ZeroKnowledgeProductionTest {
                 409,
                 controller.processInRam(opReq, "idem-f07-001", divergent).getStatusCode().value());
 
-        // Per-target circuit breaker trips after 3 consecutive failures without affecting other
-        // targets
-        String flakyTarget = "https://flaky.example.com/hook";
-        for (int i = 1; i <= 3; i++) {
-            ResponseEntity<Map<String, Object>> r =
-                    controller.processInRam(
-                            opReq,
-                            "idem-flaky-" + i,
-                            new RamProcessRequest(SAMPLE_PDF_B64, flakyTarget, true, i));
-            ZeroKnowledgeRecord zr = (ZeroKnowledgeRecord) r.getBody().get("session");
-            if (i < 3) {
-                assertEquals("CLOSED", zr.circuitState());
-            } else {
-                assertEquals("OPEN", zr.circuitState());
-                assertEquals("CIRCUIT_TRIPPED_RETRY_SCHEDULED", zr.webhookStatus());
-            }
-        }
-        // Separate healthy target remains CLOSED
-        ZeroKnowledgeRecord healthy =
-                (ZeroKnowledgeRecord)
-                        controller
-                                .processInRam(
-                                        opReq,
-                                        "idem-healthy",
-                                        new RamProcessRequest(
-                                                SAMPLE_PDF_B64,
-                                                "https://healthy.example.com/hook",
-                                                false,
-                                                0))
-                                .getBody()
-                                .get("session");
-        assertEquals("CLOSED", healthy.circuitState());
+        // Production requests cannot simulate dispatch outcomes or increment delivery counters.
+        assertEquals(
+                400,
+                controller
+                        .processInRam(
+                                opReq,
+                                "simulated",
+                                new RamProcessRequest(
+                                        SAMPLE_PDF_B64, "https://hooks.example.com/zk", true, 1))
+                        .getStatusCode()
+                        .value());
+        assertEquals(0L, service.getUsage("tenant-zk-a").webhookDeliveriesQueued());
+        assertEquals(0L, service.getUsage("tenant-zk-a").circuitBreakerTrips());
 
         // SSE stream carries eventType and auditChecksum
         ResponseEntity<byte[]> sse = controller.streamEvents(opReq, rec.id());
@@ -128,9 +117,7 @@ class ZeroKnowledgeProductionTest {
         // Optimistic lock update + stale version 409
         ResponseEntity<Map<String, Object>> updated =
                 controller.updateState(
-                        opReq,
-                        rec.id(),
-                        new UpdateSessionStateRequest(1L, "DELIVERED", "Confirmed"));
+                        opReq, rec.id(), new UpdateSessionStateRequest(1L, "PURGED", "Confirmed"));
         assertEquals(200, updated.getStatusCode().value());
         assertEquals(2L, ((ZeroKnowledgeRecord) updated.getBody().get("session")).version());
         assertEquals(
@@ -147,6 +134,110 @@ class ZeroKnowledgeProductionTest {
         MockHttpServletRequest adminReq = authReq("tenant-zk-a", "root", Set.of("ADMIN"));
         assertEquals(200, controller.deleteSession(adminReq, rec.id()).getStatusCode().value());
         assertEquals(404, controller.getSession(opReq, rec.id()).getStatusCode().value());
+    }
+
+    @Test
+    void localProcessingDoesNotClaimDeliveryOrQueueWork() {
+        MockHttpServletRequest operator = authReq("tenant-zk-a", "alice", Set.of("OPERATOR"));
+        var request =
+                new RamProcessRequest(SAMPLE_PDF_B64, "https://hooks.example.com/zk", false, 0);
+        var response = controller.processInRam(operator, "no-delivery", request);
+        assertEquals(201, response.getStatusCode().value());
+        var session = (ZeroKnowledgeRecord) response.getBody().get("session");
+        assertEquals("NOT_CONFIGURED", session.webhookStatus());
+        assertEquals("DISABLED", session.circuitState());
+        assertEquals(0L, session.backoffMs());
+        assertEquals(
+                400,
+                controller
+                        .updateState(
+                                operator,
+                                session.id(),
+                                new UpdateSessionStateRequest(1L, "DELIVERED", "unverified"))
+                        .getStatusCode()
+                        .value());
+        assertEquals(1L, service.getSession("tenant-zk-a", session.id()).orElseThrow().version());
+        assertEquals(0L, service.getUsage("tenant-zk-a").webhookDeliveriesQueued());
+    }
+
+    @Test
+    void rejectsOversizeBase64BeforeDecodingAndDoesNotReserveKey() {
+        MockHttpServletRequest operator = authReq("tenant-zk-a", "alice", Set.of("OPERATOR"));
+        String target = "https://hooks.example.com/zk";
+        var response =
+                controller.processInRam(
+                        operator,
+                        "retry-after-size",
+                        new RamProcessRequest("A".repeat(14_000_000), target, false, 0));
+        assertEquals(400, response.getStatusCode().value());
+        assertTrue(service.listSessions("tenant-zk-a").isEmpty());
+        assertEquals(
+                201,
+                controller
+                        .processInRam(
+                                operator,
+                                "retry-after-size",
+                                new RamProcessRequest(SAMPLE_PDF_B64, target, false, 0))
+                        .getStatusCode()
+                        .value());
+    }
+
+    @Test
+    void migratedJdbcKeepsOnlyMetadataAcrossServiceInstances() throws Exception {
+        var database = new JdbcDataSource();
+        database.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        database.setUser("sa");
+        var migration = "/db/migration/V43_07__create_rj_stirling_pdf_core_f07_state_f07.sql";
+        try (var connection = database.getConnection();
+                var sql =
+                        new InputStreamReader(
+                                getClass().getResourceAsStream(migration), StandardCharsets.UTF_8);
+                var statement = connection.createStatement()) {
+            RunScript.execute(connection, sql);
+            statement.execute("CREATE USER worker PASSWORD 'fixture'");
+            for (String table :
+                    Set.of(
+                            "rj_stirling_pdf_core_f07_state_f07",
+                            "rj_stirling_pdf_core_f07_audit_f07")) {
+                statement.execute(
+                        "GRANT SELECT, INSERT, UPDATE, DELETE ON " + table + " TO worker");
+            }
+        }
+        var dataSource = new JdbcDataSource();
+        dataSource.setURL(database.getURL().replace(";DB_CLOSE_DELAY=-1", ""));
+        dataSource.setUser("worker");
+        dataSource.setPassword("fixture");
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("testDataSource", dataSource);
+        var provider = beans.getBeanProvider(DataSource.class);
+        var writer =
+                new ZeroKnowledgeService(new ZeroKnowledgeRepository(provider), new ObjectMapper());
+        var olderInput =
+                new RamProcessRequest(SAMPLE_PDF_B64, "https://hooks.example.com/zk", false, 0);
+        var original = writer.processInRam("tenant-a", "shared-key", olderInput);
+
+        var reader =
+                new ZeroKnowledgeService(new ZeroKnowledgeRepository(provider), new ObjectMapper());
+        var replay = reader.processInRam("tenant-a", "shared-key", olderInput);
+        assertEquals(original.id(), replay.id());
+        assertEquals(original.auditChecksum(), replay.auditChecksum());
+        assertEquals(2, replay.auditTrail().size());
+        assertEquals("NOT_CONFIGURED", replay.webhookStatus());
+        assertTrue(reader.getSession("tenant-b", original.id()).isEmpty());
+        try (var connection = dataSource.getConnection();
+                var statement = connection.createStatement();
+                var rows =
+                        statement.executeQuery(
+                                "SELECT * FROM rj_stirling_pdf_core_f07_state_f07")) {
+            assertTrue(rows.next());
+            for (int i = 1; i <= rows.getMetaData().getColumnCount(); i++) {
+                String value = rows.getString(i);
+                assertFalse(
+                        value != null
+                                && (value.contains(SAMPLE_PDF_B64) || value.contains("%PDF-")));
+            }
+            assertFalse(rows.next());
+        }
     }
 
     @Test
@@ -177,6 +268,7 @@ class ZeroKnowledgeProductionTest {
                 (ZeroKnowledgeRecord)
                         controller.processInRam(opB, "idem-deg", req).getBody().get("session");
         assertTrue(recA.degradedFallbackUsed());
+        assertEquals("NOT_CONFIGURED", recA.webhookStatus());
         assertEquals("ZEROIZED_DEGRADED", recA.state());
         assertFalse(recB.degradedFallbackUsed());
         assertEquals("ZEROIZED", recB.state());

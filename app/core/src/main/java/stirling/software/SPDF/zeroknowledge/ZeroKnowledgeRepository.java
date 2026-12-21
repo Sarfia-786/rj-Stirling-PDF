@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
@@ -39,7 +38,7 @@ public class ZeroKnowledgeRepository {
     }
 
     private final DataSource dataSource;
-    private final AtomicBoolean schemaReady = new AtomicBoolean(false);
+    private boolean schemaReady;
     private final ConcurrentHashMap<String, ZeroKnowledgeRecord> fallbackById =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> fallbackByTenantIdem =
@@ -406,34 +405,26 @@ public class ZeroKnowledgeRepository {
                 List.copyOf(trail));
     }
 
-    private void ensureSchema() {
-        if (schemaReady.compareAndSet(false, true)) {
-            try (Connection c = dataSource.getConnection();
-                    Statement st = c.createStatement()) {
-                st.execute(
-                        "CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f07_state_f07 ("
-                                + "id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, "
-                                + "idempotency_key VARCHAR(256) NOT NULL, payload_sha256 VARCHAR(64) NOT NULL, "
-                                + "state VARCHAR(64) NOT NULL, version BIGINT NOT NULL DEFAULT 1, "
-                                + "plaintext_sha256 VARCHAR(64) NOT NULL, ciphertext_sha256 VARCHAR(64) NOT NULL, "
-                                + "iv_hex VARCHAR(32) NOT NULL, cipher_algorithm VARCHAR(64) NOT NULL, "
-                                + "zeroized_bytes BIGINT NOT NULL, webhook_target VARCHAR(512) NOT NULL, "
-                                + "webhook_status VARCHAR(64) NOT NULL, backoff_ms BIGINT NOT NULL, "
-                                + "circuit_state VARCHAR(32) NOT NULL, audit_checksum VARCHAR(64) NOT NULL, "
-                                + "degraded_fallback_used BOOLEAN NOT NULL DEFAULT FALSE, latency_ms BIGINT NOT NULL DEFAULT 1, "
-                                + "created_at TIMESTAMP WITH TIME ZONE NOT NULL, updated_at TIMESTAMP WITH TIME ZONE NOT NULL, "
-                                + "CONSTRAINT uq_r43_f07_tenant_idem UNIQUE (tenant_id, idempotency_key))");
-                st.execute(
-                        "CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f07_audit_f07 ("
-                                + "id VARCHAR(128) PRIMARY KEY, record_id VARCHAR(128) NOT NULL, "
-                                + "tenant_id VARCHAR(128) NOT NULL, seq_no INT NOT NULL, "
-                                + "transition_state VARCHAR(64) NOT NULL, prev_checksum VARCHAR(64) NOT NULL, "
-                                + "entry_checksum VARCHAR(64) NOT NULL, event_type VARCHAR(128) NOT NULL, "
-                                + "created_at TIMESTAMP WITH TIME ZONE NOT NULL)");
-            } catch (SQLException ex) {
-                schemaReady.set(false);
-                throw new IllegalStateException("R43-F07 schema init failed", ex);
+    private synchronized void ensureSchema() {
+        if (schemaReady) {
+            return;
+        }
+        // The versioned migration owns DDL; the application role only needs DML.
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            try (ResultSet ignored =
+                    statement.executeQuery(
+                            "SELECT id FROM rj_stirling_pdf_core_f07_state_f07 WHERE 1 = 0")) {
+                // Verify that the state table is available to the application role.
             }
+            try (ResultSet ignored =
+                    statement.executeQuery(
+                            "SELECT id FROM rj_stirling_pdf_core_f07_audit_f07 WHERE 1 = 0")) {
+                // Verify the audit table before allowing any writes.
+            }
+            schemaReady = true;
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Apply the R43-F07 database migration before use", ex);
         }
     }
 

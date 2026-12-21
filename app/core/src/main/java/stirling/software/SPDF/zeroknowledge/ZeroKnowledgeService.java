@@ -15,7 +15,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.crypto.Cipher;
@@ -42,23 +41,22 @@ public class ZeroKnowledgeService {
     private static final String GENESIS_HASH = "0".repeat(64);
     private static final String CIPHER_ALG = "AES/GCM/NoPadding";
     private static final int GCM_TAG_BITS = 128;
-    private static final int CIRCUIT_FAILURE_THRESHOLD = 3;
-    private static final Set<String> ALLOWED_STATES = Set.of("PURGED", "DELIVERED", "ARCHIVED");
+    private static final int MAX_PDF_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_BASE64_CHARS = 4 * ((MAX_PDF_BYTES + 2) / 3);
+    private static final String WEBHOOK_NOT_CONFIGURED = "NOT_CONFIGURED";
+    private static final String CIRCUIT_DISABLED = "DISABLED";
+    private static final Set<String> ALLOWED_STATES = Set.of("PURGED", "ARCHIVED");
 
     private final ZeroKnowledgeRepository repository;
     private final ObjectMapper objectMapper;
     private final SecureRandom secureRandom = new SecureRandom();
     private final Set<String> degradedTenants = ConcurrentHashMap.newKeySet();
-    private final ConcurrentHashMap<String, AtomicInteger> circuitFailuresByTarget =
-            new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, UsageCounters> usageByTenant =
             new ConcurrentHashMap<>();
 
     private static final class UsageCounters {
         final AtomicLong sessions = new AtomicLong();
         final AtomicLong zeroizedBytes = new AtomicLong();
-        final AtomicLong webhooksQueued = new AtomicLong();
-        final AtomicLong circuitTrips = new AtomicLong();
     }
 
     @Autowired
@@ -82,12 +80,6 @@ public class ZeroKnowledgeService {
         }
     }
 
-    public void resetCircuitBreaker(String tenantId, String webhookTarget) {
-        if (webhookTarget != null && !webhookTarget.isBlank()) {
-            circuitFailuresByTarget.remove(targetKey(tenantId, webhookTarget.trim()));
-        }
-    }
-
     public ZeroKnowledgeRecord processInRam(
             String tenantId, String idempotencyKey, RamProcessRequest request) {
         long startNanos = System.nanoTime();
@@ -100,6 +92,12 @@ public class ZeroKnowledgeService {
                 || request.webhookTarget() == null
                 || request.webhookTarget().isBlank()) {
             throw new IllegalArgumentException("pdfBase64 and webhookTarget are required");
+        }
+        if (request.pdfBase64().length() > MAX_BASE64_CHARS) {
+            throw new IllegalArgumentException("PDF exceeds the 10 MiB processing limit");
+        }
+        if (request.simulateWebhookFailure() || request.attemptNumber() != 0) {
+            throw new IllegalArgumentException("Webhook simulation and retry are not supported");
         }
         String target = request.webhookTarget().trim();
         if (!target.startsWith("https://") && !target.startsWith("http://")) {
@@ -133,6 +131,9 @@ public class ZeroKnowledgeService {
                 plaintext = Base64.getDecoder().decode(request.pdfBase64().trim());
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("Invalid base64 PDF payload", ex);
+            }
+            if (plaintext.length > MAX_PDF_BYTES) {
+                throw new IllegalArgumentException("PDF exceeds the 10 MiB processing limit");
             }
             if (plaintext.length < 5
                     || !new String(plaintext, 0, 5, StandardCharsets.US_ASCII)
@@ -173,37 +174,6 @@ public class ZeroKnowledgeService {
         }
 
         boolean degraded = isTenantDegraded(tenantId);
-        String cbKey = targetKey(tenantId, target);
-        AtomicInteger failures =
-                circuitFailuresByTarget.computeIfAbsent(cbKey, k -> new AtomicInteger(0));
-        int attempt = Math.max(0, Math.min(request.attemptNumber(), 10));
-        long backoffMs = computeExponentialJitterBackoffMs(attempt);
-
-        String circuitState;
-        String webhookStatus;
-        boolean tripped = false;
-        if (degraded) {
-            circuitState = failures.get() >= CIRCUIT_FAILURE_THRESHOLD ? "OPEN" : "DEGRADED_BYPASS";
-            webhookStatus = "QUEUED_DEGRADED_LOCAL";
-        } else if (failures.get() >= CIRCUIT_FAILURE_THRESHOLD) {
-            circuitState = "OPEN";
-            webhookStatus = "CIRCUIT_OPEN_DEFERRED";
-        } else if (request.simulateWebhookFailure()) {
-            int count = failures.incrementAndGet();
-            if (count >= CIRCUIT_FAILURE_THRESHOLD) {
-                circuitState = "OPEN";
-                webhookStatus = "CIRCUIT_TRIPPED_RETRY_SCHEDULED";
-                tripped = true;
-            } else {
-                circuitState = "CLOSED";
-                webhookStatus = "RETRY_SCHEDULED";
-            }
-        } else {
-            failures.set(0);
-            circuitState = "CLOSED";
-            webhookStatus = "CLOUDEVENT_DISPATCHED";
-        }
-
         String recordId = "r43f07_" + UUID.randomUUID().toString().replace("-", "");
         Instant now = Instant.now();
         String h1 =
@@ -229,7 +199,12 @@ public class ZeroKnowledgeService {
         String finalState = degraded ? "ZEROIZED_DEGRADED" : "ZEROIZED";
         String h2 =
                 chainChecksum(
-                        h1, recordId, tenantId, 2, finalState, webhookStatus + "|" + circuitState);
+                        h1,
+                        recordId,
+                        tenantId,
+                        2,
+                        finalState,
+                        WEBHOOK_NOT_CONFIGURED + "|" + CIRCUIT_DISABLED);
         ZeroKnowledgeAuditTransition t2 =
                 new ZeroKnowledgeAuditTransition(
                         UUID.randomUUID().toString(),
@@ -257,9 +232,9 @@ public class ZeroKnowledgeService {
                         CIPHER_ALG,
                         zeroizedBytes,
                         target,
-                        webhookStatus,
-                        backoffMs,
-                        circuitState,
+                        WEBHOOK_NOT_CONFIGURED,
+                        0L,
+                        CIRCUIT_DISABLED,
                         h2,
                         degraded,
                         latencyMs,
@@ -273,10 +248,6 @@ public class ZeroKnowledgeService {
                     usageByTenant.computeIfAbsent(tenantId, k -> new UsageCounters());
             counters.sessions.incrementAndGet();
             counters.zeroizedBytes.addAndGet(zeroizedBytes);
-            counters.webhooksQueued.incrementAndGet();
-            if (tripped) {
-                counters.circuitTrips.incrementAndGet();
-            }
         }
         return saved;
     }
@@ -336,15 +307,9 @@ public class ZeroKnowledgeService {
                 tenantId,
                 c == null ? 0L : c.sessions.get(),
                 c == null ? 0L : c.zeroizedBytes.get(),
-                c == null ? 0L : c.webhooksQueued.get(),
-                c == null ? 0L : c.circuitTrips.get(),
+                0L,
+                0L,
                 isTenantDegraded(tenantId));
-    }
-
-    long computeExponentialJitterBackoffMs(int attempt) {
-        long base = 250L * (1L << Math.min(attempt, 8));
-        long jitter = secureRandom.nextInt(125);
-        return Math.min(60_000L, base + jitter);
     }
 
     private String canonicalPayload(RamProcessRequest req, String target) {
@@ -358,10 +323,6 @@ public class ZeroKnowledgeService {
         } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to canonicalize R43-F07 payload", ex);
         }
-    }
-
-    private static String targetKey(String tenantId, String target) {
-        return tenantId + "::" + target;
     }
 
     private static String chainChecksum(
