@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
@@ -14,9 +16,9 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.h2.jdbcx.JdbcDataSource;
+import org.h2.tools.RunScript;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import tools.jackson.databind.ObjectMapper;
@@ -34,10 +36,12 @@ class PlatformApiKeyJdbcTest {
         String tenant = "tenant-alpha";
         Duration ttl = Duration.ofMinutes(2);
 
-        try (Connection schemaConnection = dataSource.getConnection()) {
-            ScriptUtils.executeSqlScript(
-                    schemaConnection,
-                    new ClassPathResource("db/migration/V43_00__create_platform_api_keys.sql"));
+        ClassPathResource schema =
+                new ClassPathResource("db/migration/V43_00__create_platform_api_keys.sql");
+        try (Connection schemaConnection = dataSource.getConnection();
+                var migration =
+                        new InputStreamReader(schema.getInputStream(), StandardCharsets.UTF_8)) {
+            RunScript.execute(schemaConnection, migration);
             PlatformTokenCodec issuer =
                     new PlatformTokenCodec(signingKey, new ObjectMapper(), clock, dataSource);
             PlatformTokenCodec verifier =
