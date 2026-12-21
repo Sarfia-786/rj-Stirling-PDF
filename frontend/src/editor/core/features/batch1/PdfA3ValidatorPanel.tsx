@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from "react";
 
-const API_BASE = '/api/v2/rj_stirling_pdf/pdf-a-3-archival-compliance-validator';
+const API_BASE =
+  "/api/v2/rj_stirling_pdf/pdf-a-3-archival-compliance-validator";
 
 export interface ComplianceFinding {
   ruleId: string;
-  severity: 'ERROR' | 'WARNING' | 'INFO';
+  severity: "ERROR" | "WARNING" | "INFO";
   message: string;
   sourceSpan: string;
 }
@@ -14,9 +15,9 @@ export interface ValidationRecord {
   tenantId: string;
   idempotencyKey: string;
   payloadSha256: string;
-  state: 'VALIDATED' | 'ACKNOWLEDGED';
+  state: "VALIDATED" | "ACKNOWLEDGED";
   version: number;
-  conformanceLevel: 'PDF/A-3A' | 'PDF/A-3B' | 'PDF/A-3U';
+  conformanceLevel: "PDF/A-3A" | "PDF/A-3B" | "PDF/A-3U";
   compliant: boolean;
   confidenceScore: number;
   findings: ComplianceFinding[];
@@ -48,7 +49,7 @@ export interface PdfA3ValidatorPanelProps {
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  let binary = '';
+  let binary = "";
   for (let i = 0; i < bytes.byteLength; i += 1) {
     binary += String.fromCharCode(bytes[i]);
   }
@@ -59,9 +60,9 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
   authToken,
   tenantId,
 }) => {
-  const [conformanceLevel, setConformanceLevel] = useState<'PDF/A-3A' | 'PDF/A-3B' | 'PDF/A-3U'>(
-    'PDF/A-3B',
-  );
+  const [conformanceLevel, setConformanceLevel] = useState<
+    "PDF/A-3A" | "PDF/A-3B" | "PDF/A-3U"
+  >("PDF/A-3B");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [record, setRecord] = useState<ValidationRecord | null>(null);
   const [usage, setUsage] = useState<TenantUsageSnapshot | null>(null);
@@ -72,13 +73,13 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
     (includeJson: boolean): Record<string, string> => {
       const headers: Record<string, string> = {};
       if (includeJson) {
-        headers['Content-Type'] = 'application/json';
+        headers["Content-Type"] = "application/json";
       }
       if (authToken) {
         headers.Authorization = `Bearer ${authToken}`;
       }
       if (tenantId) {
-        headers['X-Tenant-Id'] = tenantId;
+        headers["X-Tenant-Id"] = tenantId;
       }
       return headers;
     },
@@ -88,9 +89,9 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
   const fetchUsage = useCallback(async () => {
     try {
       const response = await fetch(`${API_BASE}/usage`, {
-        method: 'GET',
+        method: "GET",
         headers: buildHeaders(false),
-        credentials: 'include',
+        credentials: "include",
       });
       if (response.ok) {
         const snapshot = (await response.json()) as TenantUsageSnapshot;
@@ -108,7 +109,7 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
   const handleValidate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedFile) {
-      setErrorMessage('Select a PDF file before starting PDF/A-3 validation.');
+      setErrorMessage("Select a PDF file before starting PDF/A-3 validation.");
       return;
     }
 
@@ -120,9 +121,9 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
       const idempotencyKey = `ui-${selectedFile.name}-${selectedFile.size}-${Date.now()}`;
 
       const response = await fetch(`${API_BASE}/validations`, {
-        method: 'POST',
+        method: "POST",
         headers: buildHeaders(true),
-        credentials: 'include',
+        credentials: "include",
         body: JSON.stringify({
           idempotencyKey,
           conformanceLevel,
@@ -133,14 +134,18 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
 
       const payload = await response.json();
       if (!response.ok) {
-        setErrorMessage(payload.message ?? `Validation failed with status ${response.status}`);
+        setErrorMessage(
+          payload.message ?? `Validation failed with status ${response.status}`,
+        );
         return;
       }
 
       setRecord(payload as ValidationRecord);
       void fetchUsage();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unexpected network error');
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unexpected network error",
+      );
     } finally {
       setLoading(false);
     }
@@ -153,24 +158,32 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
     setLoading(true);
     setErrorMessage(null);
     try {
-      const response = await fetch(`${API_BASE}/validations/${encodeURIComponent(record.id)}/acknowledge`, {
-        method: 'PATCH',
-        headers: buildHeaders(true),
-        credentials: 'include',
-        body: JSON.stringify({
-          expectedVersion: record.version,
-          note: 'Acknowledged via PDF/A-3 Validator Panel',
-        }),
-      });
+      const response = await fetch(
+        `${API_BASE}/validations/${encodeURIComponent(record.id)}/acknowledge`,
+        {
+          method: "PATCH",
+          headers: buildHeaders(true),
+          credentials: "include",
+          body: JSON.stringify({
+            expectedVersion: record.version,
+            note: "Acknowledged via PDF/A-3 Validator Panel",
+          }),
+        },
+      );
       const payload = await response.json();
       if (!response.ok) {
-        setErrorMessage(payload.message ?? `Acknowledge failed with status ${response.status}`);
+        setErrorMessage(
+          payload.message ??
+            `Acknowledge failed with status ${response.status}`,
+        );
         return;
       }
       setRecord(payload as ValidationRecord);
       void fetchUsage();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to acknowledge validation');
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unable to acknowledge validation",
+      );
     } finally {
       setLoading(false);
     }
@@ -183,26 +196,35 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
     setLoading(true);
     setErrorMessage(null);
     try {
-      const response = await fetch(`${API_BASE}/validations/${encodeURIComponent(record.id)}`, {
-        method: 'DELETE',
-        headers: buildHeaders(false),
-        credentials: 'include',
-      });
+      const response = await fetch(
+        `${API_BASE}/validations/${encodeURIComponent(record.id)}`,
+        {
+          method: "DELETE",
+          headers: buildHeaders(false),
+          credentials: "include",
+        },
+      );
       if (!response.ok) {
         const payload = await response.json();
-        setErrorMessage(payload.message ?? `Delete failed with status ${response.status}`);
+        setErrorMessage(
+          payload.message ?? `Delete failed with status ${response.status}`,
+        );
         return;
       }
       setRecord(null);
       void fetchUsage();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to delete validation');
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unable to delete validation",
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  const isDegraded = Boolean(usage?.degradedModeEnabled || record?.degradedFallbackUsed);
+  const isDegraded = Boolean(
+    usage?.degradedModeEnabled || record?.degradedFallbackUsed,
+  );
 
   return (
     <section
@@ -213,16 +235,25 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
         <h2>PDF/A-3 Archival &amp; Compliance Validator</h2>
         {usage && (
           <p aria-live="polite">
-            Validations: {usage.totalValidations} ({usage.compliantCount} compliant,{' '}
-            {usage.nonCompliantCount} non-compliant)
+            Validations: {usage.totalValidations} ({usage.compliantCount}{" "}
+            compliant, {usage.nonCompliantCount} non-compliant,{" "}
+            {usage.totalValidations -
+              usage.compliantCount -
+              usage.nonCompliantCount}{" "}
+            not verified)
           </p>
         )}
       </header>
 
       {isDegraded && (
-        <div role="status" aria-live="polite" data-testid="pdfa3-degraded-banner">
-          Degraded fallback mode is active for this tenant. Fast deterministic header and catalog
-          validation is running; deep font and ICC profile checks are deferred.
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="pdfa3-degraded-banner"
+        >
+          Degraded fallback mode is active for this tenant. Fast deterministic
+          header and catalog validation is running; deep font and ICC profile
+          checks are deferred.
         </div>
       )}
 
@@ -232,14 +263,19 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleValidate} aria-label="Upload PDF for PDF/A-3 validation">
+      <form
+        onSubmit={handleValidate}
+        aria-label="Upload PDF for PDF/A-3 validation"
+      >
         <div>
           <label htmlFor="pdfa3-conformance-select">Conformance Level</label>
           <select
             id="pdfa3-conformance-select"
             value={conformanceLevel}
             onChange={(e) =>
-              setConformanceLevel(e.target.value as 'PDF/A-3A' | 'PDF/A-3B' | 'PDF/A-3U')
+              setConformanceLevel(
+                e.target.value as "PDF/A-3A" | "PDF/A-3B" | "PDF/A-3U",
+              )
             }
             disabled={loading}
           >
@@ -261,26 +297,52 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
         </div>
 
         <button type="submit" disabled={loading || !selectedFile}>
-          {loading ? 'Validating PDF/A-3...' : 'Validate PDF/A-3'}
+          {loading ? "Validating PDF/A-3..." : "Validate PDF/A-3"}
         </button>
       </form>
 
       {loading && (
-        <div role="status" aria-busy="true" data-testid="pdfa3-loading-indicator">
-          Running ISO 19005-3 structural, XMP, font, ICC, and attachment checks...
+        <div
+          role="status"
+          aria-busy="true"
+          data-testid="pdfa3-loading-indicator"
+        >
+          Running ISO 19005-3 structural, XMP, font, ICC, and attachment
+          checks...
         </div>
       )}
 
       {!loading && !record && (
-        <div role="region" aria-label="Empty validation state" data-testid="pdfa3-empty-state">
-          <p>No validation run yet. Upload a PDF document to inspect PDF/A-3 compliance.</p>
+        <div
+          role="region"
+          aria-label="Empty validation state"
+          data-testid="pdfa3-empty-state"
+        >
+          <p>
+            No validation run yet. Upload a PDF document to inspect PDF/A-3
+            compliance.
+          </p>
         </div>
       )}
 
       {!loading && record && (
-        <article aria-label="Validation Result" data-testid="pdfa3-active-result">
+        <article
+          aria-label="Validation Result"
+          data-testid="pdfa3-active-result"
+        >
           <h3>
-            Status: {record.compliant ? 'Compliant' : 'Non-Compliant'} ({record.conformanceLevel})
+            Status:{" "}
+            {record.compliant &&
+            record.findings.some(
+              ({ ruleId }) => ruleId === "PDFA3-VERAPDF-PASS",
+            )
+              ? "Compliant"
+              : record.findings.some(
+                    ({ ruleId }) => ruleId === "PDFA3-VERAPDF-FAIL",
+                  )
+                ? "Non-compliant"
+                : "Not verified"}{" "}
+            ({record.conformanceLevel})
           </h3>
           <dl>
             <dt>Validation ID</dt>
@@ -301,7 +363,7 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
             <button
               type="button"
               onClick={handleAcknowledge}
-              disabled={loading || record.state === 'ACKNOWLEDGED'}
+              disabled={loading || record.state === "ACKNOWLEDGED"}
             >
               Acknowledge
             </button>
@@ -318,8 +380,8 @@ export const PdfA3ValidatorPanel: React.FC<PdfA3ValidatorPanelProps> = ({
               <ul>
                 {record.findings.map((finding, idx) => (
                   <li key={`${finding.ruleId}-${idx}`}>
-                    <strong>[{finding.severity}]</strong> {finding.ruleId}: {finding.message}{' '}
-                    <code>({finding.sourceSpan})</code>
+                    <strong>[{finding.severity}]</strong> {finding.ruleId}:{" "}
+                    {finding.message} <code>({finding.sourceSpan})</code>
                   </li>
                 ))}
               </ul>

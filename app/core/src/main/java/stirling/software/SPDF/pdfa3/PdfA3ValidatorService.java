@@ -1,6 +1,5 @@
 package stirling.software.SPDF.pdfa3;
 
-import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -28,20 +27,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.cos.COSName;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDDocumentCatalog;
-import org.apache.pdfbox.pdmodel.PDDocumentNameDictionary;
-import org.apache.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode;
-import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.pdmodel.PDResources;
-import org.apache.pdfbox.pdmodel.common.PDMetadata;
-import org.apache.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification;
-import org.apache.pdfbox.pdmodel.font.PDFont;
-import org.apache.pdfbox.pdmodel.graphics.color.PDOutputIntent;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.verapdf.pdfa.flavours.PDFAFlavour;
+
+import stirling.software.SPDF.service.VeraPDFService;
 
 import stirling.software.SPDF.pdfa3.PdfA3ValidatorModels.ComplianceFinding;
 import stirling.software.SPDF.pdfa3.PdfA3ValidatorModels.ConflictException;
@@ -61,9 +51,8 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Core service for Feature R43-F04 (PDF/A-3 Archival & Compliance Validator).
  *
- * <p>Performs hybrid PDFBox 3.0.8 structural and ISO 19005-3 compliance checks with source-span
- * grounding, confidence calibration, SHA-256 audit chaining, HMAC-SHA256 webhook signing, SSRF
- * egress protection, and per-tenant degraded-mode fallback.
+ * <p>Checks explicit PDF/A-3 profiles through veraPDF. Degraded mode reports local observations
+ * without a conformance verdict.
  */
 @Service
 public class PdfA3ValidatorService {
@@ -78,12 +67,11 @@ public class PdfA3ValidatorService {
     private static final int MAX_PAYLOAD_BYTES = 50 * 1024 * 1024;
     private static final Set<String> ALLOWED_CONFORMANCE_LEVELS =
             Set.of("PDF/A-3A", "PDF/A-3B", "PDF/A-3U");
-    private static final Set<String> VALID_AF_RELATIONSHIPS =
-            Set.of("Source", "Data", "Alternative", "Supplement", "Unspecified");
 
     private final PdfA3ValidatorRepository repository;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final VeraPDFService veraPdf;
     private final Set<String> degradedTenants = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, TenantCounters> usageByTenant =
             new ConcurrentHashMap<>();
@@ -99,15 +87,22 @@ public class PdfA3ValidatorService {
     }
 
     @Autowired
-    public PdfA3ValidatorService(PdfA3ValidatorRepository repository, ObjectMapper objectMapper) {
-        this(repository, objectMapper, Clock.systemUTC());
+    public PdfA3ValidatorService(
+            PdfA3ValidatorRepository repository,
+            ObjectMapper objectMapper,
+            VeraPDFService veraPdf) {
+        this(repository, objectMapper, Clock.systemUTC(), veraPdf);
     }
 
-    public PdfA3ValidatorService(
-            PdfA3ValidatorRepository repository, ObjectMapper objectMapper, Clock clock) {
+    PdfA3ValidatorService(
+            PdfA3ValidatorRepository repository,
+            ObjectMapper objectMapper,
+            Clock clock,
+            VeraPDFService veraPdf) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.veraPdf = Objects.requireNonNull(veraPdf, "veraPdf must not be null");
     }
 
     public ValidationRecord validate(
@@ -149,7 +144,7 @@ public class PdfA3ValidatorService {
         EvaluationOutcome outcome =
                 degraded
                         ? evaluateDegradedFallback(pdfBytes, conformanceLevel)
-                        : evaluateFullPdfBox(pdfBytes, conformanceLevel);
+                        : evaluateAuthoritatively(pdfBytes, conformanceLevel);
         long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
 
         Instant now = clock.instant();
@@ -221,7 +216,7 @@ public class PdfA3ValidatorService {
                         now);
 
         ValidationRecord persisted = repository.insertWithAudit(record, auditEntry);
-        recordValidationUsage(tenantId, outcome.compliant(), degraded, pdfBytes.length);
+        recordValidationUsage(tenantId, outcome, degraded, pdfBytes.length);
         return persisted;
     }
 
@@ -526,157 +521,68 @@ public class PdfA3ValidatorService {
     }
 
     private record EvaluationOutcome(
-            boolean compliant, double confidenceScore, List<ComplianceFinding> findings) {}
+            boolean compliant,
+            boolean authoritative,
+            double confidenceScore,
+            List<ComplianceFinding> findings) {}
 
-    private EvaluationOutcome evaluateFullPdfBox(byte[] pdfBytes, String conformanceLevel) {
+    private EvaluationOutcome evaluateAuthoritatively(byte[] pdfBytes, String conformanceLevel) {
         if (!hasPdfHeader(pdfBytes)) {
             throw new IllegalArgumentException(
                     "Payload is not a valid PDF document (missing %PDF- header)");
         }
-        List<ComplianceFinding> findings = new ArrayList<>();
-        int passedChecks = 0;
-        int totalChecks = 5;
-
-        try (PDDocument document = Loader.loadPDF(pdfBytes)) {
-            PDDocumentCatalog catalog = document.getDocumentCatalog();
-            int pageCount = document.getNumberOfPages();
-            if (catalog == null || pageCount <= 0) {
-                findings.add(
-                        new ComplianceFinding(
-                                "PDFA3-STRUCT-001",
-                                "ERROR",
-                                "Document catalog or page tree is missing pages",
-                                "object:catalog/pages"));
-            } else {
-                passedChecks++;
+        PDFAFlavour profile =
+                switch (conformanceLevel) {
+                    case "PDF/A-3A" -> PDFAFlavour.PDFA_3_A;
+                    case "PDF/A-3B" -> PDFAFlavour.PDFA_3_B;
+                    case "PDF/A-3U" -> PDFAFlavour.PDFA_3_U;
+                    default -> throw new IllegalArgumentException("Unsupported PDF/A-3 profile");
+                };
+        try {
+            var checked = veraPdf.validatePdfA3(pdfBytes, profile);
+            if (checked.isEmpty()) {
+                return unverified("veraPDF did not return a verdict for the requested profile");
             }
-
-            if (catalog != null) {
-                PDMetadata metadata = catalog.getMetadata();
-                if (metadata == null) {
-                    findings.add(
-                            new ComplianceFinding(
-                                    "PDFA3-XMP-002",
-                                    "ERROR",
-                                    "Missing XMP metadata stream required by ISO 19005-3",
-                                    "object:catalog/stream:metadata"));
-                } else {
-                    String xmpText = new String(metadata.toByteArray(), StandardCharsets.UTF_8);
-                    boolean hasPart3 =
-                            xmpText.contains("pdfaid:part>3<")
-                                    || xmpText.contains("pdfaid:part=\"3\"");
-                    String expectedSuffix =
-                            conformanceLevel.substring(conformanceLevel.length() - 1);
-                    boolean hasConformance =
-                            xmpText.contains("pdfaid:conformance>" + expectedSuffix + "<")
-                                    || xmpText.contains(
-                                            "pdfaid:conformance=\"" + expectedSuffix + "\"")
-                                    || xmpText.contains("pdfaid:conformance");
-                    if (!hasPart3 || !hasConformance) {
-                        findings.add(
-                                new ComplianceFinding(
-                                        "PDFA3-XMP-002",
-                                        "ERROR",
-                                        "XMP metadata stream lacks valid pdfaid:part=3 or pdfaid:conformance declaration",
-                                        "object:catalog/stream:metadata"));
-                    } else {
-                        passedChecks++;
-                    }
-                }
-
-                boolean allFontsEmbedded = true;
-                for (int pageIndex = 0; pageIndex < pageCount; pageIndex++) {
-                    PDPage page = document.getPage(pageIndex);
-                    PDResources resources = page.getResources();
-                    if (resources == null) {
-                        continue;
-                    }
-                    for (COSName fontKey : resources.getFontNames()) {
-                        PDFont font = resources.getFont(fontKey);
-                        if (font != null && !font.isEmbedded()) {
-                            allFontsEmbedded = false;
-                            findings.add(
-                                    new ComplianceFinding(
-                                            "PDFA3-FONT-003",
-                                            "ERROR",
-                                            "Unembedded font detected: " + font.getName(),
-                                            "page:"
-                                                    + (pageIndex + 1)
-                                                    + "/font:"
-                                                    + fontKey.getName()));
-                        }
-                    }
-                }
-                if (allFontsEmbedded) {
-                    passedChecks++;
-                }
-
-                List<PDOutputIntent> outputIntents = catalog.getOutputIntents();
-                boolean hasIccProfile = false;
-                if (outputIntents != null) {
-                    for (PDOutputIntent intent : outputIntents) {
-                        if (intent != null && intent.getDestOutputIntent() != null) {
-                            hasIccProfile = true;
-                            break;
-                        }
-                    }
-                }
-                if (!hasIccProfile) {
-                    findings.add(
-                            new ComplianceFinding(
-                                    "PDFA3-ICC-004",
-                                    "ERROR",
-                                    "Missing ICC OutputIntent profile stream required for device-independent color",
-                                    "object:catalog/outputIntents"));
-                } else {
-                    passedChecks++;
-                }
-
-                boolean attachmentsValid = true;
-                PDDocumentNameDictionary names = catalog.getNames();
-                if (names != null) {
-                    PDEmbeddedFilesNameTreeNode efTree = names.getEmbeddedFiles();
-                    if (efTree != null) {
-                        Map<String, PDComplexFileSpecification> embeddedMap = efTree.getNames();
-                        if (embeddedMap != null) {
-                            for (Map.Entry<String, PDComplexFileSpecification> entry :
-                                    embeddedMap.entrySet()) {
-                                PDComplexFileSpecification spec = entry.getValue();
-                                String afRel =
-                                        spec == null
-                                                ? null
-                                                : spec.getCOSObject()
-                                                        .getNameAsString(
-                                                                COSName.getPDFName(
-                                                                        "AFRelationship"));
-                                if (afRel == null || !VALID_AF_RELATIONSHIPS.contains(afRel)) {
-                                    attachmentsValid = false;
+            var result = checked.orElseThrow();
+            List<ComplianceFinding> findings = new ArrayList<>();
+            findings.add(
+                    new ComplianceFinding(
+                            result.isCompliant() ? "PDFA3-VERAPDF-PASS" : "PDFA3-VERAPDF-FAIL",
+                            result.isCompliant() ? "INFO" : "ERROR",
+                            "veraPDF evaluated " + conformanceLevel,
+                            "document"));
+            result.getFailures().stream()
+                    .limit(100)
+                    .forEach(
+                            issue ->
                                     findings.add(
                                             new ComplianceFinding(
-                                                    "PDFA3-AF-005",
+                                                    nonblank(
+                                                            issue.getRuleId(),
+                                                            "PDFA3-VERAPDF-RULE"),
                                                     "ERROR",
-                                                    "Embedded file lacks valid ISO 19005-3 AFRelationship entry",
-                                                    "object:catalog/names/embeddedFiles:"
-                                                            + entry.getKey()));
-                                }
-                            }
-                        }
-                    }
-                }
-                if (attachmentsValid) {
-                    passedChecks++;
-                }
-            }
-        } catch (IOException ex) {
-            throw new IllegalArgumentException(
-                    "Corrupt or unreadable PDF payload: " + ex.getMessage(), ex);
+                                                    nonblank(
+                                                            issue.getMessage(),
+                                                            "Validation rule failed"),
+                                                    nonblank(issue.getLocation(), "document"))));
+            return new EvaluationOutcome(result.isCompliant(), true, 1.0, List.copyOf(findings));
+        } catch (Exception validationFailure) {
+            return unverified("veraPDF could not verify the requested profile");
         }
+    }
 
-        boolean compliant = findings.stream().noneMatch(f -> "ERROR".equals(f.severity()));
-        double baseConfidence = 0.80 + (0.20 * ((double) passedChecks / totalChecks));
-        double calibrated =
-                Math.round(Math.min(1.0, Math.max(0.0, baseConfidence)) * 10000.0) / 10000.0;
-        return new EvaluationOutcome(compliant, calibrated, List.copyOf(findings));
+    private static String nonblank(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
+    }
+
+    private static EvaluationOutcome unverified(String message) {
+        return new EvaluationOutcome(
+                false,
+                false,
+                0.0,
+                List.of(
+                        new ComplianceFinding(
+                                "PDFA3-NOT-VERIFIED", "WARNING", message, "document")));
     }
 
     private EvaluationOutcome evaluateDegradedFallback(byte[] pdfBytes, String conformanceLevel) {
@@ -688,7 +594,6 @@ public class PdfA3ValidatorService {
         String asciiSample = new String(pdfBytes, StandardCharsets.ISO_8859_1);
         boolean hasEof = asciiSample.contains("%%EOF");
         boolean hasRoot = asciiSample.contains("/Root") || asciiSample.contains("/Catalog");
-        boolean hasXmpHint = asciiSample.contains("pdfaid:part");
 
         if (!hasEof) {
             findings.add(
@@ -714,20 +619,22 @@ public class PdfA3ValidatorService {
                                 + conformanceLevel,
                         "bytes:0-" + Math.min(pdfBytes.length, 32)));
 
-        boolean compliant = hasEof && hasRoot && hasXmpHint;
-        double confidence = compliant ? 0.65 : 0.45;
-        return new EvaluationOutcome(compliant, confidence, List.copyOf(findings));
+        findings.addAll(
+                unverified("Degraded mode does not establish PDF/A conformance").findings());
+        return new EvaluationOutcome(false, false, 0.0, List.copyOf(findings));
     }
 
     private void recordValidationUsage(
-            String tenantId, boolean compliant, boolean degraded, long payloadBytes) {
+            String tenantId, EvaluationOutcome outcome, boolean degraded, long payloadBytes) {
         TenantCounters counters =
                 usageByTenant.computeIfAbsent(tenantId, unused -> new TenantCounters());
         counters.totalValidations.incrementAndGet();
-        if (compliant) {
-            counters.compliantCount.incrementAndGet();
-        } else {
-            counters.nonCompliantCount.incrementAndGet();
+        if (outcome.authoritative()) {
+            if (outcome.compliant()) {
+                counters.compliantCount.incrementAndGet();
+            } else {
+                counters.nonCompliantCount.incrementAndGet();
+            }
         }
         if (degraded) {
             counters.degradedCount.incrementAndGet();

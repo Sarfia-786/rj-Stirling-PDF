@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdfwriter.compress.CompressParameters;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -39,6 +41,7 @@ import stirling.software.SPDF.pdfa3.PdfA3ValidatorModels.ValidationRecord;
 import stirling.software.SPDF.pdfa3.PdfA3ValidatorModels.WebhookConfig;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
 import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
+import stirling.software.SPDF.service.VeraPDFService;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -69,7 +72,9 @@ class PdfA3ValidatorProductionTest {
                         Clock.systemUTC());
         authGuard = new PlatformAuthGuard(tokenCodec);
         repository = new PdfA3ValidatorRepository(objectMapper);
-        service = new PdfA3ValidatorService(repository, objectMapper, Clock.systemUTC());
+        var veraPdf = new VeraPDFService();
+        veraPdf.initialize();
+        service = new PdfA3ValidatorService(repository, objectMapper, Clock.systemUTC(), veraPdf);
         controller = new PdfA3ValidatorController(service, authGuard);
 
         tenantAOperatorToken =
@@ -350,6 +355,7 @@ class PdfA3ValidatorProductionTest {
         assertEquals(201, tenantAResp.getStatusCode().value());
         ValidationRecord recA = assertInstanceOf(ValidationRecord.class, tenantAResp.getBody());
         assertTrue(recA.degradedFallbackUsed());
+        assertFalse(recA.compliant());
         assertTrue(recA.latencyMs() < 35L, "Degraded fallback should stay under 35ms");
         assertTrue(
                 recA.findings().stream().anyMatch(f -> "PDFA3-DEGRADED-MODE".equals(f.ruleId())));
@@ -362,6 +368,81 @@ class PdfA3ValidatorProductionTest {
         assertEquals(201, tenantBResp.getStatusCode().value());
         ValidationRecord recB = assertInstanceOf(ValidationRecord.class, tenantBResp.getBody());
         assertFalse(recB.degradedFallbackUsed());
+    }
+
+    @Test
+    void realValidatorDistinguishesConformantExactProfileAndUnverifiedFallback() throws Exception {
+        byte[] fixture;
+        try (var file = getClass().getResourceAsStream("/pdfa/valid-pdfa-2b.pdf")) {
+            assertNotNull(file);
+            fixture = file.readAllBytes();
+        }
+        byte[] pdfA3;
+        try (var pdf = Loader.loadPDF(fixture);
+                var bytes = new ByteArrayOutputStream()) {
+            var metadata = pdf.getDocumentCatalog().getMetadata();
+            String xmp = new String(metadata.toByteArray(), StandardCharsets.UTF_8);
+            String pdfa3 =
+                    xmp.replace("pdfaid:part>2<", "pdfaid:part>3<")
+                            .replace("pdfaid:part=\"2\"", "pdfaid:part=\"3\"")
+                            .replace("pdfaid:part='2'", "pdfaid:part='3'");
+            assertFalse(pdfa3.equals(xmp), "Fixture must declare PDF/A part 2");
+            metadata.importXMPMetadata(pdfa3.getBytes(StandardCharsets.UTF_8));
+            pdf.save(bytes, CompressParameters.NO_COMPRESSION);
+            pdfA3 = bytes.toByteArray();
+        }
+
+        var compliant = validateFixture("valid-3b", "PDF/A-3B", pdfA3);
+        assertTrue(compliant.compliant(), () -> compliant.findings().toString());
+        assertTrue(
+                compliant.findings().stream()
+                        .anyMatch(f -> f.ruleId().equals("PDFA3-VERAPDF-PASS")));
+
+        var wrongProfile = validateFixture("wrong-level", "PDF/A-3A", pdfA3);
+        assertFalse(wrongProfile.compliant());
+        assertTrue(
+                wrongProfile.findings().stream()
+                        .anyMatch(f -> f.ruleId().equals("PDFA3-VERAPDF-FAIL")));
+
+        service.setDegradedMode("tenant-a", true);
+        var fallback = validateFixture("degraded-proof", "PDF/A-3B", pdfA3);
+        assertFalse(fallback.compliant());
+        assertTrue(
+                fallback.findings().stream()
+                        .anyMatch(f -> f.ruleId().equals("PDFA3-NOT-VERIFIED")));
+    }
+
+    @Test
+    void oversizedMetadataProducesNoAuthoritativeVerdict() throws Exception {
+        byte[] pdf;
+        try (var document = new PDDocument();
+                var bytes = new ByteArrayOutputStream()) {
+            document.addPage(new PDPage());
+            var metadata = new PDMetadata(document);
+            metadata.importXMPMetadata(
+                    new byte[stirling.software.common.util.XmpUtils.MAX_XMP_BYTES + 1]);
+            document.getDocumentCatalog().setMetadata(metadata);
+            document.save(bytes);
+            pdf = bytes.toByteArray();
+        }
+        var result = validateFixture("large-xmp", "PDF/A-3B", pdf);
+        assertFalse(result.compliant());
+        assertTrue(
+                result.findings().stream().anyMatch(f -> f.ruleId().equals("PDFA3-NOT-VERIFIED")));
+    }
+
+    private ValidationRecord validateFixture(String idempotencyKey, String profile, byte[] pdf) {
+        var response =
+                controller.createValidation(
+                        new ValidatePdfA3Request(
+                                idempotencyKey,
+                                profile,
+                                Base64.getEncoder().encodeToString(pdf),
+                                "fixture.pdf",
+                                null),
+                        bearerRequest(tenantAOperatorToken));
+        assertEquals(201, response.getStatusCode().value());
+        return assertInstanceOf(ValidationRecord.class, response.getBody());
     }
 
     private static MockHttpServletRequest bearerRequest(String token) {
@@ -400,7 +481,7 @@ class PdfA3ValidatorProductionTest {
                 metadata.importXMPMetadata(xmp.getBytes(StandardCharsets.UTF_8));
                 doc.getDocumentCatalog().setMetadata(metadata);
             }
-            doc.save(baos);
+            doc.save(baos, CompressParameters.NO_COMPRESSION);
             return baos.toByteArray();
         }
     }
