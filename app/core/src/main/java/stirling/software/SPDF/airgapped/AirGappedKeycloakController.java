@@ -45,6 +45,8 @@ import java.util.UUID;
 @RequestMapping("/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac")
 public class AirGappedKeycloakController {
 
+    private static final String RUNTIME_STATUS = "MANIFEST_ONLY";
+
     private final PlatformAuthGuard authGuard;
     private final AirGappedKeycloakService service;
 
@@ -76,6 +78,7 @@ public class AirGappedKeycloakController {
             response.put("policy", policy);
             response.put("replayed", outcome.replayed());
             response.put("eventType", AirGappedKeycloakService.EVENT_TYPE);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("degradedFallbackUsed", policy.degradedFallbackUsed());
             response.put("latencyMs", policy.latencyMs());
             response.put("correlationId", correlationId);
@@ -147,6 +150,7 @@ public class AirGappedKeycloakController {
             response.put("policy", policy);
             response.put("auditChainValid", service.verifyAuditChain(policy));
             response.put("eventType", AirGappedKeycloakService.EVENT_TYPE);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("degradedMode", service.isDegradedMode(principal.tenantId()));
             response.put("correlationId", correlationId);
 
@@ -180,6 +184,7 @@ public class AirGappedKeycloakController {
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("policy", updated);
             response.put("eventType", AirGappedKeycloakService.EVENT_TYPE);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("degradedFallbackUsed", updated.degradedFallbackUsed());
             response.put("latencyMs", updated.latencyMs());
             response.put("correlationId", correlationId);
@@ -234,6 +239,7 @@ public class AirGappedKeycloakController {
             response.put("policyId", id);
             response.put("tenantId", principal.tenantId());
             response.put("eventType", AirGappedKeycloakService.EVENT_TYPE);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("correlationId", correlationId);
             response.put("timestamp", Instant.now().toString());
 
@@ -258,6 +264,7 @@ public class AirGappedKeycloakController {
             try {
                 Map<String, Object> snapshot = new LinkedHashMap<>();
                 snapshot.put("policyId", policy.id());
+                snapshot.put("runtimeStatus", RUNTIME_STATUS);
                 snapshot.put("tenantId", policy.tenantId());
                 snapshot.put("state", policy.state());
                 snapshot.put("version", policy.version());
@@ -317,6 +324,7 @@ public class AirGappedKeycloakController {
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("usage", usage);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("degradedMode", service.isDegradedMode(principal.tenantId()));
             response.put("correlationId", correlationId);
 
@@ -347,6 +355,7 @@ public class AirGappedKeycloakController {
             response.put("degradedMode", enabled);
             response.put("updatedBy", principal.principalId());
             response.put("eventType", AirGappedKeycloakService.EVENT_TYPE);
+            response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("correlationId", correlationId);
             response.put("timestamp", Instant.now().toString());
 

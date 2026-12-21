@@ -94,6 +94,7 @@ class AirGappedKeycloakProductionTest {
         assertEquals(201, createResp.getStatusCode().value());
         assertNotNull(createResp.getBody());
         assertEquals(false, createResp.getBody().get("replayed"));
+        assertEquals("MANIFEST_ONLY", createResp.getBody().get("runtimeStatus"));
         assertEquals(AirGappedKeycloakService.EVENT_TYPE, createResp.getBody().get("eventType"));
 
         AirGappedPolicyRecord created = (AirGappedPolicyRecord) createResp.getBody().get("policy");
@@ -129,6 +130,12 @@ class AirGappedKeycloakProductionTest {
         assertEquals(200, lifecycleResp.getStatusCode().value());
         AirGappedPolicyRecord activated =
                 (AirGappedPolicyRecord) lifecycleResp.getBody().get("policy");
+        assertEquals(
+                "MANIFEST_ONLY",
+                controller
+                        .getPolicy(bearerRequest(viewerTokenA, TENANT_A), activated.id())
+                        .getBody()
+                        .get("runtimeStatus"));
         assertEquals("ACTIVE", activated.state());
         assertEquals(2L, activated.version());
         assertEquals(2, activated.auditTrail().size());

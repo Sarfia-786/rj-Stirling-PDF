@@ -2,7 +2,7 @@
 
 ## Overview
 
-Feature `R43-F08` is a policy management prototype. It stores plugin capability manifests and tenant-scoped audit history; it does not configure a Keycloak realm, start a sandbox, or authorize a PDF operation against a live relationship provider. An `ACTIVE` policy state is a local lifecycle state, not runtime attestation.
+Feature `R43-F08` is a policy management prototype. It stores plugin capability manifests and tenant-scoped audit history; it does not configure a Keycloak realm, start a sandbox, or authorize a PDF operation against a live relationship provider. An `ACTIVE` policy state is a local lifecycle state, not runtime attestation. Successful response envelopes and the SSE snapshot expose `runtimeStatus: MANIFEST_ONLY`. Treat missing status as unknown, never as proof of runtime enforcement.
 
 Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` across service instances through the deployment's secret manager. A missing key returns `503 POLICY_KEY_UNAVAILABLE` for provisioning and activation instead of generating a process-local key. Existing unsigned-by-current-key policies must not be treated as verified merely because their state can be read. Degraded activation accepts only manifest capabilities explicitly marked offline-deterministic, with explicit roles and local endpoint schemes. These checks validate declarations; they do not prove offline execution.
 
