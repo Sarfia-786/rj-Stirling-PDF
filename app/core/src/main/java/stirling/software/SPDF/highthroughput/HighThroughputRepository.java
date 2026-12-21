@@ -13,7 +13,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
@@ -46,7 +45,7 @@ public class HighThroughputRepository {
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
-    private final AtomicBoolean schemaInitialized = new AtomicBoolean(false);
+    private boolean schemaInitialized;
     private final ConcurrentHashMap<String, SidecarJobRecord> fallbackById =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> fallbackIdByTenantIdem =
@@ -81,15 +80,15 @@ public class HighThroughputRepository {
 
         if (dataSource != null) {
             ensureSchema();
-            insertJdbc(record);
+            insertJdbc(record, outputBytes);
         } else {
             fallbackById.put(record.id(), record);
             fallbackIdByTenantIdem.put(
                     tenantIdemKey(record.tenantId(), record.idempotencyKey()), record.id());
-        }
-        if (outputBytes != null) {
-            artifactBytesByTenantRecord.put(
-                    tenantRecordKey(record.tenantId(), record.id()), outputBytes.clone());
+            if (outputBytes != null) {
+                artifactBytesByTenantRecord.put(
+                        tenantRecordKey(record.tenantId(), record.id()), outputBytes.clone());
+            }
         }
         return record;
     }
@@ -120,6 +119,10 @@ public class HighThroughputRepository {
     }
 
     public Optional<byte[]> findArtifactBytes(String tenantId, String recordId) {
+        if (dataSource != null) {
+            ensureSchema();
+            return findArtifactBytesJdbc(tenantId, recordId);
+        }
         byte[] bytes = artifactBytesByTenantRecord.get(tenantRecordKey(tenantId, recordId));
         return bytes == null ? Optional.empty() : Optional.of(bytes.clone());
     }
@@ -196,54 +199,86 @@ public class HighThroughputRepository {
         return true;
     }
 
-    private void ensureSchema() {
-        if (schemaInitialized.compareAndSet(false, true)) {
-            try (Connection conn = dataSource.getConnection();
-                    Statement st = conn.createStatement()) {
-                st.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_state_f01 (
-                            id VARCHAR(64) PRIMARY KEY,
-                            tenant_id VARCHAR(128) NOT NULL,
-                            idempotency_key VARCHAR(255) NOT NULL,
-                            payload_sha256 VARCHAR(64) NOT NULL,
-                            operation_id VARCHAR(128) NOT NULL,
-                            state VARCHAR(32) NOT NULL,
-                            version BIGINT NOT NULL DEFAULT 1,
-                            steps_json TEXT NOT NULL,
-                            result_summary_json TEXT NOT NULL,
-                            output_sha256 VARCHAR(64) NOT NULL,
-                            output_hmac VARCHAR(64) NOT NULL,
-                            audit_checksum VARCHAR(64) NOT NULL,
-                            degraded_fallback_used BOOLEAN NOT NULL DEFAULT FALSE,
-                            latency_ms BIGINT NOT NULL DEFAULT 0,
-                            created_at TIMESTAMP NOT NULL,
-                            updated_at TIMESTAMP NOT NULL,
-                            CONSTRAINT uq_r43_f01_tenant_idem UNIQUE (tenant_id, idempotency_key)
-                        )
-                        """);
-                st.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_audit_f01 (
-                            id VARCHAR(64) PRIMARY KEY,
-                            record_id VARCHAR(64) NOT NULL,
-                            tenant_id VARCHAR(128) NOT NULL,
-                            seq_no INT NOT NULL,
-                            transition_state VARCHAR(32) NOT NULL,
-                            prev_checksum VARCHAR(64) NOT NULL,
-                            entry_checksum VARCHAR(64) NOT NULL,
-                            event_type VARCHAR(128) NOT NULL,
-                            created_at TIMESTAMP NOT NULL
-                        )
-                        """);
-            } catch (SQLException ex) {
-                schemaInitialized.set(false);
-                throw new IllegalStateException("Failed to initialize R43-F01 schema", ex);
-            }
+    private synchronized void ensureSchema() {
+        if (schemaInitialized) {
+            return;
+        }
+        try (Connection conn = dataSource.getConnection();
+                Statement st = conn.createStatement()) {
+            st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_state_f01 (
+                        id VARCHAR(64) PRIMARY KEY,
+                        tenant_id VARCHAR(128) NOT NULL,
+                        idempotency_key VARCHAR(255) NOT NULL,
+                        payload_sha256 VARCHAR(64) NOT NULL,
+                        operation_id VARCHAR(128) NOT NULL,
+                        state VARCHAR(32) NOT NULL,
+                        version BIGINT NOT NULL DEFAULT 1,
+                        steps_json TEXT NOT NULL,
+                        result_summary_json TEXT NOT NULL,
+                        output_sha256 VARCHAR(64) NOT NULL,
+                        output_hmac VARCHAR(64) NOT NULL,
+                        audit_checksum VARCHAR(64) NOT NULL,
+                        degraded_fallback_used BOOLEAN NOT NULL DEFAULT FALSE,
+                        latency_ms BIGINT NOT NULL DEFAULT 0,
+                        created_at TIMESTAMP NOT NULL,
+                        updated_at TIMESTAMP NOT NULL,
+                        CONSTRAINT uq_r43_f01_tenant_idem UNIQUE (tenant_id, idempotency_key)
+                    )
+                    """);
+            st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_audit_f01 (
+                        id VARCHAR(64) PRIMARY KEY,
+                        record_id VARCHAR(64) NOT NULL,
+                        tenant_id VARCHAR(128) NOT NULL,
+                        seq_no INT NOT NULL,
+                        transition_state VARCHAR(32) NOT NULL,
+                        prev_checksum VARCHAR(64) NOT NULL,
+                        entry_checksum VARCHAR(64) NOT NULL,
+                        event_type VARCHAR(128) NOT NULL,
+                        created_at TIMESTAMP NOT NULL
+                    )
+                    """);
+            st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_artifact_f01 (
+                        record_id VARCHAR(64) PRIMARY KEY,
+                        pdf_bytes BYTEA NOT NULL,
+                        CONSTRAINT fk_r43_f01_artifact_record
+                            FOREIGN KEY (record_id)
+                            REFERENCES rj_stirling_pdf_core_f01_state_f01 (id)
+                            ON DELETE CASCADE
+                    )
+                    """);
+            schemaInitialized = true;
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to initialize R43-F01 schema", ex);
         }
     }
 
-    private void insertJdbc(SidecarJobRecord record) {
+    private Optional<byte[]> findArtifactBytesJdbc(String tenantId, String recordId) {
+        String sql =
+                """
+                SELECT artifact.pdf_bytes
+                  FROM rj_stirling_pdf_core_f01_artifact_f01 artifact
+                  JOIN rj_stirling_pdf_core_f01_state_f01 job ON job.id = artifact.record_id
+                 WHERE job.tenant_id = ? AND job.id = ?
+                """;
+        try (Connection conn = dataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, tenantId);
+            ps.setString(2, recordId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getBytes(1)) : Optional.empty();
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to read R43-F01 artifact", ex);
+        }
+    }
+
+    private void insertJdbc(SidecarJobRecord record, byte[] outputBytes) {
         String sql =
                 """
                 INSERT INTO rj_stirling_pdf_core_f01_state_f01 (
@@ -287,6 +322,16 @@ public class HighThroughputRepository {
                     aps.addBatch();
                 }
                 aps.executeBatch();
+                if (outputBytes != null) {
+                    try (PreparedStatement artifact =
+                            conn.prepareStatement(
+                                    "INSERT INTO rj_stirling_pdf_core_f01_artifact_f01"
+                                            + " (record_id, pdf_bytes) VALUES (?, ?)")) {
+                        artifact.setString(1, record.id());
+                        artifact.setBytes(2, outputBytes);
+                        artifact.executeUpdate();
+                    }
+                }
                 conn.commit();
             } catch (SQLException ex) {
                 conn.rollback();
