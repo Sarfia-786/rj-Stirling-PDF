@@ -130,12 +130,13 @@ public class PlatformTokenCodec {
             String principalId,
             Set<String> roles,
             Duration ttl) {
-        if (rawApiKey == null || rawApiKey.length() < 16) {
+        String normalizedKey = rawApiKey == null ? "" : rawApiKey.trim();
+        if (normalizedKey.length() < 16) {
             throw new IllegalArgumentException("API key must be at least 16 characters");
         }
         Instant now = clock.instant();
         Instant exp = now.plus(ttl == null ? Duration.ofDays(30) : ttl);
-        String keyHash = sha256Hex(rawApiKey);
+        String keyHash = sha256Hex(normalizedKey);
         String keyId = "ak_" + keyHash.substring(0, 12);
         Set<String> normalizedRoles = Set.copyOf(roles == null ? Set.of() : roles);
         ApiKeyRecord record =
