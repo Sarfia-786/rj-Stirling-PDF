@@ -86,7 +86,7 @@ public class HighThroughputSidecarController {
     }
 
     @GetMapping("/jobs/{id}")
-    public ResponseEntity<?> getJob(HttpServletRequest request, @PathVariable String id) {
+    public ResponseEntity<?> getJob(HttpServletRequest request, @PathVariable("id") String id) {
         try {
             PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
             Optional<SidecarJobRecord> found = service.getJob(principal.tenantId(), id);
@@ -100,7 +100,8 @@ public class HighThroughputSidecarController {
     }
 
     @GetMapping("/jobs/{id}/artifact")
-    public ResponseEntity<?> getJobArtifact(HttpServletRequest request, @PathVariable String id) {
+    public ResponseEntity<?> getJobArtifact(
+            HttpServletRequest request, @PathVariable("id") String id) {
         try {
             PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
             Optional<SidecarJobRecord> found = service.getJob(principal.tenantId(), id);
@@ -126,7 +127,7 @@ public class HighThroughputSidecarController {
     @PatchMapping("/jobs/{id}/checkpoint")
     public ResponseEntity<?> updateCheckpoint(
             HttpServletRequest request,
-            @PathVariable String id,
+            @PathVariable("id") String id,
             @RequestBody(required = false) CheckpointUpdateRequest body) {
         try {
             PlatformAuthPrincipal principal = authGuard.requireWrite(request, null);
@@ -146,7 +147,7 @@ public class HighThroughputSidecarController {
     }
 
     @DeleteMapping("/jobs/{id}")
-    public ResponseEntity<?> deleteJob(HttpServletRequest request, @PathVariable String id) {
+    public ResponseEntity<?> deleteJob(HttpServletRequest request, @PathVariable("id") String id) {
         try {
             PlatformAuthPrincipal principal = authGuard.requireWrite(request, null);
             boolean deleted = service.deleteJob(principal.tenantId(), id);
@@ -160,7 +161,7 @@ public class HighThroughputSidecarController {
     }
 
     @GetMapping(value = "/jobs/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<?> streamJob(HttpServletRequest request, @PathVariable String id) {
+    public ResponseEntity<?> streamJob(HttpServletRequest request, @PathVariable("id") String id) {
         try {
             PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
             Optional<SidecarJobRecord> found = service.getJob(principal.tenantId(), id);

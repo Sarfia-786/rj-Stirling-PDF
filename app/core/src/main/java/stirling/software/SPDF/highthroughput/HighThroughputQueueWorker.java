@@ -3,6 +3,11 @@ package stirling.software.SPDF.highthroughput;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelineRequest;
 
@@ -11,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Runs a single claimed job so a scheduler can control throughput and shutdown. */
 final class HighThroughputQueueWorker {
+    private static final Logger LOG = LoggerFactory.getLogger(HighThroughputQueueWorker.class);
     private final HighThroughputJobQueue queue;
     private final HighThroughputSidecarService pipeline;
     private final ObjectMapper mapper;
@@ -34,23 +40,49 @@ final class HighThroughputQueueWorker {
             String tenantId, String idempotencyKey, ExecutePipelineRequest request) {
         String fingerprint = pipeline.submissionFingerprint(request);
         try {
-            return queue.enqueue(
-                    tenantId,
-                    idempotencyKey,
-                    fingerprint,
-                    mapper.writeValueAsString(request),
-                    clock.instant());
+            String json = mapper.writeValueAsString(request);
+            if (json.length() > 15_000_000) {
+                throw new IllegalArgumentException("The encoded PDF job exceeds the queue limit");
+            }
+            return queue.enqueue(tenantId, idempotencyKey, fingerprint, json, clock.instant());
         } catch (JacksonException error) {
             throw new IllegalArgumentException("Unable to encode the PDF job request", error);
         }
     }
 
     boolean runNext() {
+        return runNext(null);
+    }
+
+    boolean runNext(ScheduledExecutorService executor) {
         var next = queue.claim(clock.instant(), leaseDuration);
         if (next.isEmpty()) {
             return false;
         }
         var lease = next.get();
+        if (executor == null) {
+            return process(lease);
+        }
+        long intervalMs = Math.max(1L, leaseDuration.toMillis() / 3);
+        var renewal =
+                executor.scheduleWithFixedDelay(
+                        () -> renewSafely(lease), intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        try {
+            return process(lease);
+        } finally {
+            renewal.cancel(false);
+        }
+    }
+
+    private void renewSafely(HighThroughputJobQueue.Lease lease) {
+        try {
+            queue.renew(lease, clock.instant(), leaseDuration);
+        } catch (RuntimeException error) {
+            LOG.warn("PDF queue renewal failed: {}", error.getClass().getSimpleName());
+        }
+    }
+
+    private boolean process(HighThroughputJobQueue.Lease lease) {
         ExecutePipelineRequest request;
         try {
             request = mapper.readValue(lease.requestJson(), ExecutePipelineRequest.class);

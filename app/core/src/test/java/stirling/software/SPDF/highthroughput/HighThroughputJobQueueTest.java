@@ -1,6 +1,9 @@
 package stirling.software.SPDF.highthroughput;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
@@ -12,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -23,9 +27,13 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.h2.jdbcx.JdbcDataSource;
 import org.h2.tools.RunScript;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import stirling.software.SPDF.highthroughput.HighThroughputJobQueue.State;
 import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelineRequest;
+import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
+import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -161,6 +169,130 @@ class HighThroughputJobQueueTest {
             assertEquals(
                     "INVALID_PDF_JOB",
                     queue.find("tenant-a", invalid.id()).orElseThrow().errorCode());
+        }
+    }
+
+    @Test
+    void renewalKeepsAWorkerExclusiveBeyondTheOriginalLease() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var owner = new HighThroughputJobQueue(source);
+            owner.enqueue("tenant-a", "one-job", "one", "{}", NOW);
+            var lease = owner.claim(NOW, LEASE).orElseThrow();
+            assertTrue(owner.renew(lease, NOW.plusSeconds(4), LEASE));
+            var other = new HighThroughputJobQueue(source);
+            assertTrue(other.claim(NOW.plusSeconds(5), LEASE).isEmpty());
+            assertTrue(owner.complete(lease, "result", NOW.plusSeconds(8)));
+            assertFalse(owner.renew(lease, NOW.plusSeconds(8), LEASE));
+        }
+    }
+
+    @Test
+    void httpSubmissionPollsToARealPdfWithoutExposingAnotherTenantsJob() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var mapper = new ObjectMapper();
+            var pipeline =
+                    new HighThroughputSidecarService(
+                            new HighThroughputRepository(source, mapper), mapper, new byte[32]);
+            var codec = new PlatformTokenCodec(new byte[32], mapper, Clock.systemUTC());
+            var guard = new PlatformAuthGuard(codec);
+            var runtime = new HighThroughputAsyncRuntime(source, pipeline, mapper);
+            try {
+                var mvc =
+                        MockMvcBuilders.standaloneSetup(
+                                        new HighThroughputAsyncController(runtime, guard),
+                                        new HighThroughputSidecarController(pipeline, guard))
+                                .build();
+                String tokenA =
+                        "Bearer "
+                                + codec.issueBearerToken(
+                                        "tenant-a",
+                                        "worker-a",
+                                        Set.of("OPERATOR"),
+                                        Duration.ofMinutes(1));
+                String tokenB =
+                        "Bearer "
+                                + codec.issueBearerToken(
+                                        "tenant-b",
+                                        "worker-b",
+                                        Set.of("OPERATOR"),
+                                        Duration.ofMinutes(1));
+                byte[] input;
+                try (var pdf = new PDDocument();
+                        var buffer = new ByteArrayOutputStream()) {
+                    pdf.addPage(new PDPage());
+                    pdf.save(buffer);
+                    input = buffer.toByteArray();
+                }
+                String encoded = Base64.getEncoder().encodeToString(input);
+                var request =
+                        new ExecutePipelineRequest(
+                                "rotate-pages", null, encoded, Map.of("angle", 90));
+                var submit =
+                        mvc.perform(
+                                        post(HighThroughputAsyncController.PATH)
+                                                .header("Authorization", tokenA)
+                                                .header("Idempotency-Key", "rotate")
+                                                .contentType(MediaType.APPLICATION_JSON)
+                                                .content(mapper.writeValueAsString(request)))
+                                .andExpect(status().isAccepted())
+                                .andReturn()
+                                .getResponse();
+                String location = submit.getHeader("Location");
+                assertNotNull(location);
+                assertEquals(
+                        "QUEUED",
+                        mapper.readTree(submit.getContentAsString()).get("state").asText());
+
+                mvc.perform(get(location).header("Authorization", tokenB))
+                        .andExpect(status().isNotFound());
+                var divergent =
+                        new ExecutePipelineRequest(
+                                "rotate-pages", null, encoded, Map.of("angle", 180));
+                mvc.perform(
+                                post(HighThroughputAsyncController.PATH)
+                                        .header("Authorization", tokenA)
+                                        .header("Idempotency-Key", "rotate")
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(mapper.writeValueAsString(divergent)))
+                        .andExpect(status().isConflict());
+
+                runtime.afterPropertiesSet();
+                String result = null;
+                for (int attempt = 0; attempt < 100 && result == null; attempt++) {
+                    var response =
+                            mvc.perform(get(location).header("Authorization", tokenA))
+                                    .andExpect(status().isOk())
+                                    .andReturn()
+                                    .getResponse();
+                    var state = mapper.readTree(response.getContentAsString());
+                    assertNotEquals("FAILED", state.get("state").asText());
+                    if ("COMPLETED".equals(state.get("state").asText())) {
+                        result = state.get("resultId").asText();
+                    } else {
+                        Thread.sleep(50);
+                    }
+                }
+                assertNotNull(result, "the background worker should finish within five seconds");
+                String artifact =
+                        HighThroughputAsyncController.PATH.replace("/async-jobs", "/jobs/")
+                                + result
+                                + "/artifact";
+                var bytes =
+                        mvc.perform(get(artifact).header("Authorization", tokenA))
+                                .andExpect(status().isOk())
+                                .andReturn()
+                                .getResponse()
+                                .getContentAsByteArray();
+                try (var output = Loader.loadPDF(bytes)) {
+                    assertEquals(90, output.getPage(0).getRotation());
+                }
+            } finally {
+                runtime.destroy();
+            }
         }
     }
 

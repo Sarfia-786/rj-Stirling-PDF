@@ -33,6 +33,12 @@ final class HighThroughputJobQueue {
 
     record Lease(Job job, String leaseId, String requestJson) {}
 
+    static final class ReplayConflict extends IllegalArgumentException {
+        ReplayConflict() {
+            super("Idempotency-Key already used with a different PDF job for this tenant");
+        }
+    }
+
     private static final String TABLE = "rj_stirling_pdf_core_f01_queue_f01";
     private static final String ELIGIBLE =
             "(state = 'QUEUED' OR (state = 'RUNNING' AND lease_until <= ?))";
@@ -75,6 +81,42 @@ final class HighThroughputJobQueue {
                 throw databaseFailure("enqueue", error);
             }
             return replay(tenantId, key, fingerprint, error);
+        }
+    }
+
+    void checkSchema() {
+        try (var connection = dataSource.getConnection();
+                var statement =
+                        connection.prepareStatement("SELECT id FROM " + TABLE + " WHERE 1=0");
+                var rows = statement.executeQuery()) {
+            rows.getMetaData();
+        } catch (SQLException error) {
+            throw databaseFailure("check schema (apply the F01 queue migration first)", error);
+        }
+    }
+
+    boolean renew(Lease lease, Instant now, Duration duration) {
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException("Lease duration must be positive");
+        }
+        try (var connection = dataSource.getConnection();
+                var update =
+                        connection.prepareStatement(
+                                "UPDATE "
+                                        + TABLE
+                                        + " SET lease_until = ?"
+                                        + " WHERE id = ? AND tenant_id = ? AND state = 'RUNNING'"
+                                        + " AND lease_id = ? AND lease_until > ? AND lease_until < ?")) {
+            var until = Timestamp.from(now.plus(duration));
+            update.setTimestamp(1, until);
+            update.setString(2, lease.job().id());
+            update.setString(3, lease.job().tenantId());
+            update.setString(4, lease.leaseId());
+            update.setTimestamp(5, Timestamp.from(now));
+            update.setTimestamp(6, until);
+            return update.executeUpdate() == 1;
+        } catch (SQLException error) {
+            throw databaseFailure("renew lease", error);
         }
     }
 
@@ -196,8 +238,7 @@ final class HighThroughputJobQueue {
                     throw databaseFailure("resolve duplicate", duplicate);
                 }
                 if (!Objects.equals(rows.getString("request_fingerprint"), fingerprint)) {
-                    throw new IllegalArgumentException(
-                            "Idempotency-Key already used with a different PDF job for this tenant");
+                    throw new ReplayConflict();
                 }
                 return readJob(rows);
             }
