@@ -6,6 +6,7 @@ import java.util.Map;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,10 +30,15 @@ final class HighThroughputAsyncController {
             "/api/v2/rj_stirling_pdf/high-throughput-50-pdf-ops-grpc-sidecar/async-jobs";
     private final HighThroughputAsyncRuntime runtime;
     private final PlatformAuthGuard auth;
+    private final HighThroughputJobEvents events;
 
-    HighThroughputAsyncController(HighThroughputAsyncRuntime runtime, PlatformAuthGuard auth) {
+    HighThroughputAsyncController(
+            HighThroughputAsyncRuntime runtime,
+            PlatformAuthGuard auth,
+            HighThroughputJobEvents events) {
         this.runtime = runtime;
         this.auth = auth;
+        this.events = events;
     }
 
     @PostMapping
@@ -70,6 +76,36 @@ final class HighThroughputAsyncController {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
                     .body(JobStatus.from(job.get()));
+        } catch (PlatformAuthException ex) {
+            return auth.toErrorResponse(ex, request.getHeader("X-Correlation-Id"));
+        }
+    }
+
+    @GetMapping("/{id}/events")
+    ResponseEntity<?> events(HttpServletRequest request, @PathVariable("id") String id) {
+        try {
+            var principal = auth.requireRead(request, null);
+            var job = runtime.find(principal.tenantId(), id);
+            if (job.isEmpty()) {
+                return error(404, "NOT_FOUND", "Job not found for authenticated tenant");
+            }
+            var emitter = events.subscribe(job.get(), principal.expiresAt());
+            if (emitter == null) {
+                return ResponseEntity.status(503)
+                        .header("Retry-After", "5")
+                        .cacheControl(CacheControl.noStore())
+                        .body(
+                                Map.of(
+                                        "code",
+                                        "EVENTS_BUSY",
+                                        "message",
+                                        "Use the job status endpoint"));
+            }
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .header("X-Accel-Buffering", "no")
+                    .contentType(MediaType.TEXT_EVENT_STREAM)
+                    .body(emitter);
         } catch (PlatformAuthException ex) {
             return auth.toErrorResponse(ex, request.getHeader("X-Correlation-Id"));
         }

@@ -1,8 +1,10 @@
 package stirling.software.SPDF.highthroughput;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.ByteArrayOutputStream;
@@ -200,10 +202,11 @@ class HighThroughputJobQueueTest {
             var codec = new PlatformTokenCodec(new byte[32], mapper, Clock.systemUTC());
             var guard = new PlatformAuthGuard(codec);
             var runtime = new HighThroughputAsyncRuntime(source, pipeline, mapper);
+            var events = new HighThroughputJobEvents(runtime);
             try {
                 var mvc =
                         MockMvcBuilders.standaloneSetup(
-                                        new HighThroughputAsyncController(runtime, guard),
+                                        new HighThroughputAsyncController(runtime, guard, events),
                                         new HighThroughputSidecarController(pipeline, guard))
                                 .build();
                 String tokenA =
@@ -260,6 +263,12 @@ class HighThroughputJobQueueTest {
                                         .content(mapper.writeValueAsString(divergent)))
                         .andExpect(status().isConflict());
 
+                mvc.perform(get(location + "/events").header("Authorization", tokenB))
+                        .andExpect(status().isNotFound());
+                var stream =
+                        mvc.perform(get(location + "/events").header("Authorization", tokenA))
+                                .andExpect(request().asyncStarted())
+                                .andReturn();
                 runtime.afterPropertiesSet();
                 String result = null;
                 for (int attempt = 0; attempt < 100 && result == null; attempt++) {
@@ -277,6 +286,20 @@ class HighThroughputJobQueueTest {
                     }
                 }
                 assertNotNull(result, "the background worker should finish within five seconds");
+                stream.getAsyncResult(5_000);
+                var snapshot =
+                        mvc.perform(asyncDispatch(stream))
+                                .andExpect(status().isOk())
+                                .andReturn()
+                                .getResponse();
+                assertTrue(snapshot.getContentType().startsWith("text/event-stream"));
+                var updates = snapshot.getContentAsString();
+                assertTrue(updates.contains("event:status"));
+                assertTrue(updates.contains("\"state\":\"QUEUED\""));
+                assertTrue(updates.contains("\"state\":\"COMPLETED\""));
+                assertTrue(updates.contains("\"resultId\":\"" + result + "\""));
+                assertFalse(updates.contains("pdfBase64"));
+                assertFalse(updates.contains("tenant-a"));
                 String artifact =
                         HighThroughputAsyncController.PATH.replace("/async-jobs", "/jobs/")
                                 + result
@@ -291,6 +314,7 @@ class HighThroughputJobQueueTest {
                     assertEquals(90, output.getPage(0).getRotation());
                 }
             } finally {
+                events.destroy();
                 runtime.destroy();
             }
         }
