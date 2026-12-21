@@ -1,0 +1,158 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { HighThroughputSidecarPanel } from "@editor/features/batch1/HighThroughputSidecarPanel";
+
+const catalog = () =>
+  Response.json({
+    operations: [
+      { opId: "rotate-pages", category: "general" },
+      { opId: "unavailable-operation", category: "general" },
+    ],
+  });
+
+const queued = () =>
+  Response.json(
+    { id: "job-1", state: "QUEUED", resultId: null },
+    { status: 202 },
+  );
+
+const run = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "Run operation" });
+
+async function pickFile(file: File) {
+  fireEvent.change(await screen.findByLabelText("PDF file"), {
+    target: { files: [file] },
+  });
+}
+
+const pdf = () =>
+  new File(["%PDF-1.7\n"], "input.pdf", { type: "application/pdf" });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("HighThroughputSidecarPanel", () => {
+  it("uploads the selected bytes, follows queue states and downloads the authenticated result", async () => {
+    const artifact = new Blob(["%PDF-1.7\nresult"], {
+      type: "application/pdf",
+    });
+    const downloadResponse = new Response("%PDF-1.7\nresult", {
+      headers: { "content-type": "application/pdf" },
+    });
+    vi.spyOn(downloadResponse, "blob").mockResolvedValue(artifact);
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(catalog())
+      .mockResolvedValueOnce(queued())
+      .mockResolvedValueOnce(
+        Response.json({ id: "job-1", state: "RUNNING", resultId: null }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "job-1",
+          state: "COMPLETED",
+          resultId: "result-1",
+        }),
+      )
+      .mockResolvedValueOnce(downloadResponse);
+    vi.stubGlobal("fetch", fetchMock);
+    const createObjectURL = vi.fn().mockReturnValue("blob:test-result");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal(
+      "URL",
+      Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }),
+    );
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    render(
+      <HighThroughputSidecarPanel
+        authToken="test-tenant"
+        apiBaseUrl="/sidecar"
+      />,
+    );
+    await screen.findByLabelText("PDF file");
+    expect(run().disabled).toBe(true);
+    expect(
+      screen.queryByRole("option", { name: "unavailable-operation" }),
+    ).toBeNull();
+    await pickFile(pdf());
+    fireEvent.click(run());
+    await screen.findByText("Queued");
+    const [postPath, post] = fetchMock.mock.calls[1];
+    expect(postPath).toBe("/sidecar/async-jobs");
+    expect(post?.method).toBe("POST");
+    expect(new Headers(post?.headers).get("Idempotency-Key")).toBeTruthy();
+    expect(JSON.parse(String(post?.body))).toEqual({
+      operationId: "rotate-pages",
+      options: {},
+      pdfBase64: btoa("%PDF-1.7\n"),
+    });
+    await screen.findByText("Processing PDF", {}, { timeout: 2_000 });
+    await screen.findByText("Completed", {}, { timeout: 2_000 });
+    fireEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledWith(artifact));
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/sidecar/catalog",
+      "/sidecar/async-jobs",
+      "/sidecar/async-jobs/job-1",
+      "/sidecar/async-jobs/job-1",
+      "/sidecar/jobs/result-1/artifact",
+    ]);
+    for (const [, options] of fetchMock.mock.calls) {
+      expect(new Headers(options?.headers).get("Authorization")).toBe(
+        "Bearer test-tenant",
+      );
+    }
+  });
+
+  it("does not submit an empty file", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(catalog());
+    vi.stubGlobal("fetch", fetchMock);
+    render(<HighThroughputSidecarPanel authToken="test-tenant" />);
+    await pickFile(new File([], "empty.pdf", { type: "application/pdf" }));
+    fireEvent.click(run());
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "non-empty PDF",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses the idempotency key after an ambiguous submission failure", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(catalog())
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce(
+        Response.json(
+          { id: "job-1", state: "FAILED", resultId: null },
+          { status: 202 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<HighThroughputSidecarPanel authToken="test-tenant" />);
+    await pickFile(pdf());
+    fireEvent.click(run());
+    await screen.findByText("Connection lost");
+    fireEvent.click(run());
+    await screen.findByText("Processing failed");
+    const [first, second] = fetchMock.mock.calls
+      .slice(1)
+      .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+    expect(screen.queryByRole("button", { name: "Download PDF" })).toBeNull();
+  });
+});
