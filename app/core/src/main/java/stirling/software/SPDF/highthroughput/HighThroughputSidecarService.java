@@ -136,7 +136,6 @@ public class HighThroughputSidecarService {
 
         byte[] inputPdfBytes = decodePdfBytes(request.pdfBase64());
         boolean degraded = isTenantDegraded(tenantId);
-        byte[] outputBytes;
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("catalogSize", catalog.size());
         summary.put("nodeCount", topoOrder.size());
@@ -144,12 +143,9 @@ public class HighThroughputSidecarService {
         summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "GRPC_SIDECAR_PRIMARY");
 
         if (degraded) {
-            outputBytes = inputPdfBytes;
-            summary.put("pageCount", countPagesSafe(inputPdfBytes));
             summary.put("fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
-        } else {
-            outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary);
         }
+        byte[] outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary);
 
         String outputSha256 = sha256Hex(outputBytes);
         String outputHmac = hmacSha256Hex(tenantId + "|" + outputSha256);
@@ -426,6 +422,9 @@ public class HighThroughputSidecarService {
                     doc.getDocumentInformation().setAuthor(null);
                     doc.getDocumentInformation().setTitle(null);
                     doc.getDocumentInformation().setSubject(null);
+                } else {
+                    throw new IllegalArgumentException(
+                            "PDF operation is not implemented by the local worker: " + node.opId());
                 }
             }
             doc.save(baos);
@@ -434,14 +433,6 @@ public class HighThroughputSidecarService {
             return baos.toByteArray();
         } catch (IOException ex) {
             throw new IllegalArgumentException("Unable to parse or process PDF input", ex);
-        }
-    }
-
-    private static int countPagesSafe(byte[] pdfBytes) {
-        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
-            return doc.getNumberOfPages();
-        } catch (IOException ex) {
-            return 0;
         }
     }
 

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.BeforeEach;
@@ -118,7 +119,8 @@ class HighThroughputSidecarProductionTest {
     }
 
     @Test
-    void enforcesFailClosedAuthCrossTenantIsolationCycleRejectionAndPerTenantDegradedMode() {
+    void enforcesFailClosedAuthCrossTenantIsolationCycleRejectionAndPerTenantDegradedMode()
+            throws Exception {
         MockHttpServletRequest unauth = new MockHttpServletRequest();
         unauth.addHeader("X-Tenant-Id", "tenant-a");
         assertEquals(401, controller.listCatalog(unauth).getStatusCode().value());
@@ -182,8 +184,27 @@ class HighThroughputSidecarProductionTest {
                                 .getBody();
         assertTrue(recA.degradedFallbackUsed());
         assertFalse(recB.degradedFallbackUsed());
+        try (PDDocument output =
+                Loader.loadPDF(service.getJobArtifact("tenant-a", recA.id()).orElseThrow())) {
+            assertEquals(90, output.getPage(0).getRotation());
+        }
 
         assertEquals(404, controller.getJob(authReq(opB), recA.id()).getStatusCode().value());
+    }
+
+    @Test
+    void doesNotReportUnsupportedOperationsAsCompleted() {
+        String token =
+                tokenCodec.issueBearerToken(
+                        "tenant-a", "operator", Set.of("OPERATOR"), Duration.ofHours(1));
+        ExecutePipelineRequest request =
+                new ExecutePipelineRequest("merge-pdfs", null, samplePdfBase64, Map.of());
+        assertEquals(
+                400,
+                controller
+                        .submitJob(authReq(token), "idem-unsupported", request)
+                        .getStatusCode()
+                        .value());
     }
 
     private static MockHttpServletRequest authReq(String token) {
