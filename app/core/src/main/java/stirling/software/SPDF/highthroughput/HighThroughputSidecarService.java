@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -30,6 +31,7 @@ import javax.crypto.spec.SecretKeySpec;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -52,6 +54,8 @@ public class HighThroughputSidecarService {
     private static final int MAX_DAG_NODES = 64;
     private static final int MAX_DAG_DEPENDENCIES_PER_NODE = 16;
     private static final int MAX_DAG_EDGES = 256;
+    private static final Set<String> LOCAL_OPERATIONS =
+            Set.of("rotate-pages", "strip-metadata", "remove-pages", "crop-pages");
 
     public static final String EVENT_TYPE =
             "com.signet.r43.high_throughput_50_pdf_ops_grpc_sidecar.v1";
@@ -172,7 +176,7 @@ public class HighThroughputSidecarService {
         summary.put("catalogSize", catalog.size());
         summary.put("nodeCount", topoOrder.size());
         summary.put("executionOrder", topoOrder);
-        summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "GRPC_SIDECAR_PRIMARY");
+        summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "PDFBOX_LOCAL");
 
         if (degraded) {
             summary.put("fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
@@ -486,6 +490,10 @@ public class HighThroughputSidecarService {
                     doc.getDocumentInformation().setAuthor(null);
                     doc.getDocumentInformation().setTitle(null);
                     doc.getDocumentInformation().setSubject(null);
+                } else if ("remove-pages".equals(node.opId())) {
+                    removePages(doc, node.params());
+                } else if ("crop-pages".equals(node.opId())) {
+                    cropPages(doc, node.params());
                 } else {
                     throw new IllegalArgumentException(
                             "PDF operation is not implemented by the local worker: " + node.opId());
@@ -499,6 +507,71 @@ public class HighThroughputSidecarService {
         } catch (IOException ex) {
             throw new IllegalArgumentException("Unable to parse or process PDF input", ex);
         }
+    }
+
+    private static void removePages(PDDocument doc, Map<String, Object> params) {
+        int count = doc.getNumberOfPages();
+        if (params == null
+                || !(params.get("pageNumbers") instanceof List<?> numbers)
+                || numbers.isEmpty()
+                || numbers.size() >= count) {
+            throw new IllegalArgumentException(
+                    "pageNumbers must remove at least one but not all pages");
+        }
+        var indices = new TreeSet<Integer>(Collections.reverseOrder());
+        for (Object value : numbers) {
+            if (!(value instanceof Number n)) {
+                throw new IllegalArgumentException(
+                        "pageNumbers must contain 1-based integer page numbers");
+            }
+            double page = n.doubleValue();
+            if (!Double.isFinite(page)
+                    || page != Math.floor(page)
+                    || page < 1
+                    || page > count
+                    || !indices.add((int) page - 1)) {
+                throw new IllegalArgumentException(
+                        "pageNumbers must contain distinct page numbers in range");
+            }
+        }
+        for (int index : indices) {
+            doc.removePage(index);
+        }
+    }
+
+    private static void cropPages(PDDocument doc, Map<String, Object> params) {
+        float left = inset(params, "left");
+        float right = inset(params, "right");
+        float top = inset(params, "top");
+        float bottom = inset(params, "bottom");
+        if (left == 0 && right == 0 && top == 0 && bottom == 0) {
+            throw new IllegalArgumentException("Specify at least one positive crop inset");
+        }
+        for (PDPage page : doc.getPages()) {
+            PDRectangle box = page.getCropBox();
+            float x = box.getLowerLeftX() + left;
+            float y = box.getLowerLeftY() + bottom;
+            float width = box.getUpperRightX() - right - x;
+            float height = box.getUpperRightY() - top - y;
+            if (!Float.isFinite(width) || !Float.isFinite(height) || width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("Crop insets must leave a positive page area");
+            }
+            page.setCropBox(new PDRectangle(x, y, width, height));
+        }
+    }
+
+    private static float inset(Map<String, Object> params, String key) {
+        Object value = params == null ? null : params.get(key);
+        if (value == null) {
+            return 0;
+        }
+        if (!(value instanceof Number n)
+                || !Float.isFinite(n.floatValue())
+                || n.doubleValue() < 0) {
+            throw new IllegalArgumentException(
+                    "Crop inset " + key + " must be finite and nonnegative");
+        }
+        return n.floatValue();
     }
 
     private static byte[] createMinimalSinglePagePdf() {
@@ -650,7 +723,7 @@ public class HighThroughputSidecarService {
                             op[1],
                             "contracts.pdf.ops.http.v1",
                             "stirling.r43.PdfOpsSidecar/" + op[0],
-                            true));
+                            LOCAL_OPERATIONS.contains(op[0])));
         }
         return Collections.unmodifiableMap(map);
     }

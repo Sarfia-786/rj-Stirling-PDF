@@ -11,10 +11,12 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
@@ -56,6 +58,122 @@ class HighThroughputSidecarProductionTest {
             doc.save(baos);
             samplePdfBase64 = Base64.getEncoder().encodeToString(baos.toByteArray());
         }
+    }
+
+    @Test
+    void localPageOperationsRemoveOnlyRequestedPagesAndCropInheritedCoordinates() throws Exception {
+        String input;
+        try (var doc = new PDDocument();
+                var output = new ByteArrayOutputStream()) {
+            doc.addPage(new PDPage(new PDRectangle(100, 200)));
+            doc.addPage(new PDPage(new PDRectangle(120, 220)));
+            var third = new PDPage(new PDRectangle(150, 250));
+            third.setCropBox(new PDRectangle(10, 20, 130, 210));
+            doc.addPage(third);
+            doc.save(output);
+            input = Base64.getEncoder().encodeToString(output.toByteArray());
+        }
+        var auth =
+                authReq(
+                        tokenCodec.issueBearerToken(
+                                "tenant-a", "operator", Set.of("OPERATOR"), Duration.ofMinutes(1)));
+        var result =
+                controller.submitJob(
+                        auth,
+                        "page-operations",
+                        new ExecutePipelineRequest(
+                                null,
+                                List.of(
+                                        new DagNode(
+                                                "crop",
+                                                "crop-pages",
+                                                List.of("remove"),
+                                                Map.of(
+                                                        "left", 5, "right", 10, "top", 15, "bottom",
+                                                        20)),
+                                        new DagNode(
+                                                "remove",
+                                                "remove-pages",
+                                                List.of(),
+                                                Map.of("pageNumbers", List.of(2)))),
+                                input,
+                                Map.of()));
+        assertEquals(200, result.getStatusCode().value());
+        var job = assertInstanceOf(SidecarJobRecord.class, result.getBody());
+        assertEquals("PDFBOX_LOCAL", job.resultSummary().get("mode"));
+        assertEquals(List.of("remove", "crop"), job.executionOrder());
+        try (var output =
+                Loader.loadPDF(service.getJobArtifact("tenant-a", job.id()).orElseThrow())) {
+            assertEquals(2, output.getNumberOfPages());
+            assertEquals(100f, output.getPage(0).getMediaBox().getWidth());
+            var remaining = output.getPage(1);
+            assertEquals(150f, remaining.getMediaBox().getWidth());
+            assertEquals(15f, remaining.getCropBox().getLowerLeftX());
+            assertEquals(40f, remaining.getCropBox().getLowerLeftY());
+            assertEquals(115f, remaining.getCropBox().getWidth());
+            assertEquals(175f, remaining.getCropBox().getHeight());
+        }
+    }
+
+    @Test
+    void localCatalogAndPageValidationDoNotClaimUnsupportedWorkSucceeded() {
+        var supported =
+                service.listCatalog().stream()
+                        .filter(HighThroughputModels.OpDefinition::supportsOfflineFallback)
+                        .map(HighThroughputModels.OpDefinition::opId)
+                        .collect(Collectors.toSet());
+        assertEquals(
+                Set.of("rotate-pages", "strip-metadata", "remove-pages", "crop-pages"), supported);
+        var auth =
+                authReq(
+                        tokenCodec.issueBearerToken(
+                                "tenant-a", "operator", Set.of("OPERATOR"), Duration.ofMinutes(1)));
+        for (List<?> invalid :
+                List.of(
+                        List.of(),
+                        List.of(0),
+                        List.of(3),
+                        List.of(1, 2),
+                        List.of(1.5),
+                        List.of("1"))) {
+            var response =
+                    controller.submitJob(
+                            auth,
+                            "invalid",
+                            new ExecutePipelineRequest(
+                                    "remove-pages",
+                                    null,
+                                    samplePdfBase64,
+                                    Map.of("pageNumbers", invalid)));
+            assertEquals(400, response.getStatusCode().value(), invalid.toString());
+        }
+        var duplicate =
+                new ExecutePipelineRequest(
+                        "remove-pages",
+                        null,
+                        samplePdfBase64,
+                        Map.of("pageNumbers", List.of(1, 1)));
+        assertEquals(400, controller.submitJob(auth, "invalid", duplicate).getStatusCode().value());
+        for (Object inset : List.of(-1, 0, 99_999, "12")) {
+            var response =
+                    controller.submitJob(
+                            auth,
+                            "invalid",
+                            new ExecutePipelineRequest(
+                                    "crop-pages", null, samplePdfBase64, Map.of("left", inset)));
+            assertEquals(400, response.getStatusCode().value(), inset.toString());
+        }
+        assertEquals(
+                400,
+                controller
+                        .submitJob(
+                                auth,
+                                "invalid",
+                                new ExecutePipelineRequest(
+                                        "compress-pdf", null, samplePdfBase64, Map.of()))
+                        .getStatusCode()
+                        .value());
+        assertEquals(0, service.getUsage("tenant-a").totalJobsExecuted());
     }
 
     @Test
