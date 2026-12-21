@@ -185,6 +185,69 @@ describe("HighThroughputSidecarPanel", () => {
     expect(headers.get("Accept")).toBe("text/event-stream");
   });
 
+  it("cancels an unclaimed job while the live connection is open", async () => {
+    const cancelStream = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ cancel: cancelStream });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(catalog())
+      .mockResolvedValueOnce(queued())
+      .mockResolvedValueOnce(
+        new Response(stream, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ id: "job-1", state: "CANCELLED", resultId: null }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <HighThroughputSidecarPanel
+        authToken="test-tenant"
+        apiBaseUrl="/sidecar"
+      />,
+    );
+    await pickFile(pdf());
+    fireEvent.click(run());
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Cancel queued job" }),
+    );
+    await screen.findByText("Cancelled");
+    await waitFor(() => expect(cancelStream).toHaveBeenCalledTimes(1));
+    const [path, init] = fetchMock.mock.calls[3];
+    expect(path).toBe("/sidecar/async-jobs/job-1/cancel");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Authorization")).toBe(
+      "Bearer test-tenant",
+    );
+    expect(screen.queryByRole("button", { name: "Download PDF" })).toBeNull();
+  });
+
+  it("does not display cancelled when a worker already claimed the job", async () => {
+    const stream = new ReadableStream<Uint8Array>();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(catalog())
+      .mockResolvedValueOnce(queued())
+      .mockResolvedValueOnce(
+        new Response(stream, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<HighThroughputSidecarPanel authToken="test-tenant" />);
+    await pickFile(pdf());
+    fireEvent.click(run());
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Cancel queued job" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "could not be cancelled",
+    );
+    expect(screen.queryByText("Cancelled")).toBeNull();
+  });
+
   it("does not submit an empty file", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(catalog());
     vi.stubGlobal("fetch", fetchMock);

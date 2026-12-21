@@ -11,7 +11,7 @@ interface CatalogOperation {
 
 interface JobStatus {
   id: string;
-  state: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+  state: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   resultId: string | null;
 }
 
@@ -58,7 +58,12 @@ function eventStatus(frame: string, expectedId: string): JobStatus | null {
     if (state === "COMPLETED" && typeof resultId === "string" && resultId) {
       return { id, state, resultId };
     }
-    if (state === "QUEUED" || state === "RUNNING" || state === "FAILED") {
+    if (
+      state === "QUEUED" ||
+      state === "RUNNING" ||
+      state === "FAILED" ||
+      state === "CANCELLED"
+    ) {
       return { id, state, resultId: null };
     }
   } catch {
@@ -75,6 +80,10 @@ async function readJobEvents(
   onStatus: (status: JobStatus) => void,
 ) {
   const reader = stream.getReader();
+  const cancelReader = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", cancelReader, { once: true });
   const decoder = new TextDecoder();
   let buffer = "";
   try {
@@ -97,7 +106,8 @@ async function readJobEvents(
       if (buffer.length > 16_384) return;
     }
   } finally {
-    void reader.cancel().catch(() => undefined);
+    signal.removeEventListener("abort", cancelReader);
+    cancelReader();
     reader.releaseLock();
   }
 }
@@ -112,21 +122,26 @@ export function HighThroughputSidecarPanel({
   const [job, setJob] = useState<JobStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const session = useRef<AbortController | null>(null);
   const requestActive = useRef(false);
+  const cancellationActive = useRef(false);
+  const followController = useRef<AbortController | null>(null);
   const submissionKey = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     session.current = controller;
     requestActive.current = false;
+    cancellationActive.current = false;
     submissionKey.current = null;
     setCatalog([]);
     setOperation("");
     setFile(null);
     setJob(null);
     setBusy(false);
+    setCancelling(false);
     setError(null);
     setLoading(true);
 
@@ -209,6 +224,12 @@ export function HighThroughputSidecarPanel({
       cache: "no-store",
     });
 
+  const observeStatus = (next: JobStatus) => {
+    setJob((current) =>
+      current?.id === next.id && current.state === "CANCELLED" ? current : next,
+    );
+  };
+
   const poll = async (initial: JobStatus, signal: AbortSignal) => {
     let status = initial;
     const deadline = performance.now() + POLL_WINDOW_MS;
@@ -227,15 +248,18 @@ export function HighThroughputSidecarPanel({
         );
       status = (await response.json()) as JobStatus;
       if (signal.aborted) return;
-      setJob(status);
+      observeStatus(status);
     }
     if (!signal.aborted && isPending(status)) {
       throw new Error("The job is still active. Check its status again.");
     }
   };
 
-  const follow = async (initial: JobStatus, signal: AbortSignal) => {
-    if (!isPending(initial) || signal.aborted) return;
+  const follow = async (initial: JobStatus, sessionSignal: AbortSignal) => {
+    if (!isPending(initial) || sessionSignal.aborted) return;
+    const tracking = new AbortController();
+    followController.current = tracking;
+    const signal = AbortSignal.any([sessionSignal, tracking.signal]);
     let latest = initial;
     const controller = new AbortController();
     const streamSignal = AbortSignal.any([signal, controller.signal]);
@@ -264,7 +288,7 @@ export function HighThroughputSidecarPanel({
           refreshIdleTimer,
           (status) => {
             latest = status;
-            setJob(status);
+            observeStatus(status);
           },
         );
       } else {
@@ -276,7 +300,14 @@ export function HighThroughputSidecarPanel({
       window.clearTimeout(idleTimer);
       controller.abort();
     }
-    if (!signal.aborted) await poll(latest, signal);
+    try {
+      if (!signal.aborted) await poll(latest, signal);
+    } catch (cause) {
+      if (!signal.aborted) throw cause;
+    } finally {
+      if (followController.current === tracking)
+        followController.current = null;
+    }
   };
 
   const submit = () =>
@@ -308,9 +339,54 @@ export function HighThroughputSidecarPanel({
       }
       const status = (await response.json()) as JobStatus;
       if (signal.aborted) return;
-      setJob(status);
+      observeStatus(status);
       await follow(status, signal);
     });
+
+  const cancel = async (id: string) => {
+    const signal = session.current?.signal;
+    if (!signal || signal.aborted || cancellationActive.current) return;
+    cancellationActive.current = true;
+    setCancelling(true);
+    setError(null);
+    try {
+      const response = await request(
+        `/async-jobs/${encodeURIComponent(id)}/cancel`,
+        signal,
+        {
+          method: "POST",
+        },
+      );
+      if (response.status === 409) {
+        throw new Error(
+          "The job is no longer queued and could not be cancelled.",
+        );
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Could not cancel the PDF job (HTTP ${response.status}).`,
+        );
+      }
+      const status = (await response.json()) as JobStatus;
+      if (!signal.aborted) {
+        observeStatus(status);
+        followController.current?.abort();
+      }
+    } catch (cause) {
+      if (!signal.aborted) {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not cancel the PDF job.",
+        );
+      }
+    } finally {
+      if (!signal.aborted) {
+        cancellationActive.current = false;
+        setCancelling(false);
+      }
+    }
+  };
 
   const download = (resultId: string) =>
     withRequest(async (signal) => {
@@ -362,7 +438,7 @@ export function HighThroughputSidecarPanel({
             <input
               type="file"
               accept=".pdf,application/pdf"
-              disabled={busy}
+              disabled={busy || cancelling}
               onChange={(event) => {
                 setFile(event.target.files?.[0] ?? null);
                 clearResult();
@@ -373,7 +449,7 @@ export function HighThroughputSidecarPanel({
             Operation
             <select
               value={operation}
-              disabled={busy}
+              disabled={busy || cancelling}
               onChange={(event) => {
                 setOperation(event.target.value);
                 clearResult();
@@ -404,10 +480,20 @@ export function HighThroughputSidecarPanel({
                 RUNNING: "Processing PDF",
                 COMPLETED: "Completed",
                 FAILED: "Processing failed",
+                CANCELLED: "Cancelled",
               }[job.state]
             }
           </p>
-          {isPending(job) && !busy && (
+          {job.state === "QUEUED" && (
+            <button
+              type="button"
+              disabled={cancelling}
+              onClick={() => void cancel(job.id)}
+            >
+              {cancelling ? "Cancelling…" : "Cancel queued job"}
+            </button>
+          )}
+          {isPending(job) && !busy && !cancelling && (
             <button
               type="button"
               onClick={() => void withRequest((signal) => follow(job, signal))}
@@ -416,14 +502,18 @@ export function HighThroughputSidecarPanel({
             </button>
           )}
           {!isPending(job) && (
-            <button type="button" disabled={busy} onClick={clearResult}>
+            <button
+              type="button"
+              disabled={busy || cancelling}
+              onClick={clearResult}
+            >
               Start another job
             </button>
           )}
           {resultId && (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || cancelling}
               onClick={() => void download(resultId)}
             >
               Download PDF

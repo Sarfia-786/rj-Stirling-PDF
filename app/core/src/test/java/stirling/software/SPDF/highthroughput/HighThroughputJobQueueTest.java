@@ -191,6 +191,57 @@ class HighThroughputJobQueueTest {
     }
 
     @Test
+    void cancelAndClaimCannotBothWin() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection();
+                var workers = Executors.newFixedThreadPool(2)) {
+            migrate(keeper);
+            var queue = new HighThroughputJobQueue(source);
+            var queued = queue.enqueue("tenant-a", "race", "fingerprint", "payload", NOW);
+            assertTrue(queue.cancelQueued("tenant-b", queued.id(), NOW).isEmpty());
+            var start = new CountDownLatch(1);
+            var cancelled =
+                    workers.submit(
+                            () -> {
+                                assertTrue(start.await(5, TimeUnit.SECONDS));
+                                return queue.cancelQueued(
+                                                "tenant-a", queued.id(), NOW.plusSeconds(1))
+                                        .orElseThrow();
+                            });
+            var claimed =
+                    workers.submit(
+                            () -> {
+                                assertTrue(start.await(5, TimeUnit.SECONDS));
+                                return queue.claim(NOW.plusSeconds(1), LEASE);
+                            });
+            start.countDown();
+            var outcome = cancelled.get(5, TimeUnit.SECONDS);
+            var lease = claimed.get(5, TimeUnit.SECONDS);
+            assertEquals(lease.isEmpty() ? State.CANCELLED : State.RUNNING, outcome.state());
+            if (lease.isPresent()) {
+                assertEquals("payload", lease.get().requestJson());
+                assertTrue(queue.complete(lease.get(), "artifact", NOW.plusSeconds(2)));
+                assertEquals(
+                        State.COMPLETED,
+                        queue.cancelQueued("tenant-a", queued.id(), NOW.plusSeconds(3))
+                                .orElseThrow()
+                                .state());
+            } else {
+                try (var query = keeper.createStatement();
+                        var rows =
+                                query.executeQuery(
+                                        "SELECT request_json FROM rj_stirling_pdf_core_f01_queue_f01")) {
+                    assertTrue(rows.next());
+                    assertNull(rows.getString(1));
+                }
+                assertEquals(
+                        State.CANCELLED,
+                        queue.enqueue("tenant-a", "race", "fingerprint", "payload", NOW).state());
+            }
+        }
+    }
+
+    @Test
     void httpSubmissionPollsToARealPdfWithoutExposingAnotherTenantsJob() throws Exception {
         var source = source();
         try (var keeper = source.getConnection()) {
@@ -252,6 +303,53 @@ class HighThroughputJobQueueTest {
 
                 mvc.perform(get(location).header("Authorization", tokenB))
                         .andExpect(status().isNotFound());
+                var pendingCancel =
+                        mvc.perform(
+                                        post(HighThroughputAsyncController.PATH)
+                                                .header("Authorization", tokenA)
+                                                .header("Idempotency-Key", "cancel-me")
+                                                .contentType(MediaType.APPLICATION_JSON)
+                                                .content(mapper.writeValueAsString(request)))
+                                .andExpect(status().isAccepted())
+                                .andReturn()
+                                .getResponse()
+                                .getHeader("Location");
+                assertNotNull(pendingCancel);
+                mvc.perform(post(pendingCancel + "/cancel")).andExpect(status().isUnauthorized());
+                String viewer =
+                        "Bearer "
+                                + codec.issueBearerToken(
+                                        "tenant-a",
+                                        "viewer",
+                                        Set.of("VIEWER"),
+                                        Duration.ofMinutes(1));
+                mvc.perform(post(pendingCancel + "/cancel").header("Authorization", viewer))
+                        .andExpect(status().isForbidden());
+                mvc.perform(post(pendingCancel + "/cancel").header("Authorization", tokenB))
+                        .andExpect(status().isNotFound());
+                for (int retry = 0; retry < 2; retry++) {
+                    var cancelled =
+                            mvc.perform(
+                                            post(pendingCancel + "/cancel")
+                                                    .header("Authorization", tokenA))
+                                    .andExpect(status().isOk())
+                                    .andReturn()
+                                    .getResponse();
+                    var snapshot = mapper.readTree(cancelled.getContentAsString());
+                    assertEquals("CANCELLED", snapshot.get("state").asText());
+                    assertTrue(snapshot.get("resultId").isNull());
+                }
+                try (var query =
+                        keeper.prepareStatement(
+                                "SELECT request_json FROM rj_stirling_pdf_core_f01_queue_f01"
+                                        + " WHERE tenant_id = ? AND idempotency_key = ?")) {
+                    query.setString(1, "tenant-a");
+                    query.setString(2, "cancel-me");
+                    try (var rows = query.executeQuery()) {
+                        assertTrue(rows.next());
+                        assertNull(rows.getString(1));
+                    }
+                }
                 var divergent =
                         new ExecutePipelineRequest(
                                 "rotate-pages", null, encoded, Map.of("angle", 180));
@@ -301,6 +399,9 @@ class HighThroughputJobQueueTest {
                 assertTrue(updates.contains("\"resultId\":\"" + result + "\""));
                 assertFalse(updates.contains("pdfBase64"));
                 assertFalse(updates.contains("tenant-a"));
+                mvc.perform(post(location + "/cancel").header("Authorization", tokenA))
+                        .andExpect(status().isConflict());
+
                 String artifact =
                         HighThroughputAsyncController.PATH.replace("/async-jobs", "/jobs/")
                                 + result
@@ -328,12 +429,18 @@ class HighThroughputJobQueueTest {
     }
 
     private static void migrate(java.sql.Connection keeper) throws Exception {
-        String migration = "/db/migration/V43_01_2__create_rj_stirling_pdf_f01_job_queue.sql";
-        try (var stream =
-                        Objects.requireNonNull(
-                                HighThroughputJobQueueTest.class.getResourceAsStream(migration));
-                var sql = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
-            RunScript.execute(keeper, sql);
+        for (String migration :
+                new String[] {
+                    "/db/migration/V43_01_2__create_rj_stirling_pdf_f01_job_queue.sql",
+                    "/db/migration/V43_01_3__allow_rj_stirling_pdf_f01_queue_cancellation.sql"
+                }) {
+            try (var stream =
+                            Objects.requireNonNull(
+                                    HighThroughputJobQueueTest.class.getResourceAsStream(
+                                            migration));
+                    var sql = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+                RunScript.execute(keeper, sql);
+            }
         }
     }
 }

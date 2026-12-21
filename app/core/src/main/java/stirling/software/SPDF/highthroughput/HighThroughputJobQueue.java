@@ -19,7 +19,8 @@ final class HighThroughputJobQueue {
         QUEUED,
         RUNNING,
         COMPLETED,
-        FAILED
+        FAILED,
+        CANCELLED
     }
 
     record Job(
@@ -133,6 +134,24 @@ final class HighThroughputJobQueue {
         } catch (SQLException error) {
             throw databaseFailure("read status", error);
         }
+    }
+
+    Optional<Job> cancelQueued(String tenantId, String id, Instant now) {
+        try (var connection = dataSource.getConnection();
+                var update =
+                        connection.prepareStatement(
+                                "UPDATE "
+                                        + TABLE
+                                        + " SET state = 'CANCELLED', updated_at = ?, request_json = NULL"
+                                        + " WHERE tenant_id = ? AND id = ? AND state = 'QUEUED'")) {
+            update.setTimestamp(1, Timestamp.from(now));
+            update.setString(2, tenantId);
+            update.setString(3, id);
+            update.executeUpdate();
+        } catch (SQLException error) {
+            throw databaseFailure("cancel queued job", error);
+        }
+        return find(tenantId, id);
     }
 
     Optional<Lease> claim(Instant now, Duration duration) {

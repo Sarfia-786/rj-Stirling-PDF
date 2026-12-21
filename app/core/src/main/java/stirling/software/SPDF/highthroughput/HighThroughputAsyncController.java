@@ -81,6 +81,25 @@ final class HighThroughputAsyncController {
         }
     }
 
+    @PostMapping("/{id}/cancel")
+    ResponseEntity<?> cancel(HttpServletRequest request, @PathVariable("id") String id) {
+        try {
+            var principal = auth.requireWrite(request, null);
+            var job = runtime.cancelQueued(principal.tenantId(), id);
+            if (job.isEmpty()) {
+                return error(404, "NOT_FOUND", "Job not found for authenticated tenant");
+            }
+            if (job.get().state() != HighThroughputJobQueue.State.CANCELLED) {
+                return error(409, "JOB_NOT_QUEUED", "Only queued PDF jobs can be cancelled");
+            }
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(JobStatus.from(job.get()));
+        } catch (PlatformAuthException ex) {
+            return auth.toErrorResponse(ex, request.getHeader("X-Correlation-Id"));
+        }
+    }
+
     @GetMapping("/{id}/events")
     ResponseEntity<?> events(HttpServletRequest request, @PathVariable("id") String id) {
         try {

@@ -2,6 +2,7 @@ package stirling.software.SPDF.highthroughput;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -57,6 +58,10 @@ final class HighThroughputAsyncRuntime implements InitializingBean, DisposableBe
 
     Optional<HighThroughputJobQueue.Job> find(String tenantId, String id) {
         return queue.find(tenantId, id);
+    }
+
+    Optional<HighThroughputJobQueue.Job> cancelQueued(String tenantId, String id) {
+        return queue.cancelQueued(tenantId, id, Instant.now());
     }
 
     private void pollSafely() {
