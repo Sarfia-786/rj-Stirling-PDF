@@ -48,6 +48,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class HighThroughputSidecarService {
 
+    private static final String QUEUED_EXECUTION_PREFIX = "r43-internal-queued-";
     private static final int MAX_DAG_NODES = 64;
     private static final int MAX_DAG_DEPENDENCIES_PER_NODE = 16;
     private static final int MAX_DAG_EDGES = 256;
@@ -113,6 +114,20 @@ public class HighThroughputSidecarService {
     }
 
     public SidecarJobRecord executePipeline(
+            String tenantId, String idempotencyKey, ExecutePipelineRequest request) {
+        String key = idempotencyKey == null ? null : idempotencyKey.trim();
+        if (key != null && key.startsWith(QUEUED_EXECUTION_PREFIX)) {
+            throw new IllegalArgumentException("Idempotency-Key uses a reserved prefix");
+        }
+        return execute(tenantId, key, request);
+    }
+
+    SidecarJobRecord executeQueuedPipeline(
+            String tenantId, String queueId, ExecutePipelineRequest request) {
+        return execute(tenantId, QUEUED_EXECUTION_PREFIX + queueId, request);
+    }
+
+    private SidecarJobRecord execute(
             String tenantId, String idempotencyKey, ExecutePipelineRequest request) {
         long startNanos = System.nanoTime();
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
@@ -223,6 +238,14 @@ public class HighThroughputSidecarService {
             counters.bytes.addAndGet(inputPdfBytes.length + outputBytes.length);
         }
         return saved;
+    }
+
+    String submissionFingerprint(ExecutePipelineRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("Request body is required");
+        }
+        List<String> order = compileAndValidateDag(resolveDagNodes(request));
+        return sha256Hex(canonicalPayload(request, order));
     }
 
     public Optional<SidecarJobRecord> getJob(String tenantId, String recordId) {

@@ -1,0 +1,182 @@
+package stirling.software.SPDF.highthroughput;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.h2.jdbcx.JdbcDataSource;
+import org.h2.tools.RunScript;
+import org.junit.jupiter.api.Test;
+
+import stirling.software.SPDF.highthroughput.HighThroughputJobQueue.State;
+import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelineRequest;
+
+import tools.jackson.databind.ObjectMapper;
+
+class HighThroughputJobQueueTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-21T11:30:00Z");
+    private static final Duration LEASE = Duration.ofSeconds(5);
+
+    @Test
+    void newInstanceReclaimsExpiredWorkAndFencesOldWorker() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var first = new HighThroughputJobQueue(source);
+            var job =
+                    first.enqueue(
+                            "tenant-a", " rotation ", "first", "{\"pdfBase64\":\"sample\"}", NOW);
+            assertEquals(State.QUEUED, job.state());
+
+            var second = new HighThroughputJobQueue(source);
+            assertTrue(second.find("tenant-b", job.id()).isEmpty());
+            assertEquals(job.id(), second.enqueue("tenant-a", "rotation", "first", "{}", NOW).id());
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> second.enqueue("tenant-a", "rotation", "different", "{}", NOW));
+
+            var expired = first.claim(NOW, LEASE).orElseThrow();
+            assertTrue(second.claim(NOW.plusSeconds(4), LEASE).isEmpty());
+            var recovered = second.claim(NOW.plusSeconds(5), LEASE).orElseThrow();
+            assertEquals(job.id(), recovered.job().id());
+            assertEquals("{\"pdfBase64\":\"sample\"}", recovered.requestJson());
+            assertFalse(first.complete(expired, "stale-result", NOW.plusSeconds(5)));
+            assertTrue(second.complete(recovered, "result-1", NOW.plusSeconds(6)));
+            assertFalse(second.fail(recovered, "STALE", NOW.plusSeconds(7)));
+
+            var complete = first.find("tenant-a", job.id()).orElseThrow();
+            assertEquals(State.COMPLETED, complete.state());
+            assertEquals("result-1", complete.resultId());
+            assertEquals(complete, first.enqueue("tenant-a", "rotation", "first", "{}", NOW));
+            try (var statement = keeper.createStatement();
+                    var rows =
+                            statement.executeQuery(
+                                    "SELECT request_json FROM rj_stirling_pdf_core_f01_queue_f01")) {
+                assertTrue(rows.next());
+                assertNull(rows.getString(1));
+            }
+        }
+    }
+
+    @Test
+    void oneReplicaWinsWhenWorkersClaimAtTheSameTime() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection();
+                var executor = Executors.newFixedThreadPool(2)) {
+            migrate(keeper);
+            var first = new HighThroughputJobQueue(source);
+            var second = new HighThroughputJobQueue(source);
+            var job = first.enqueue("tenant-a", "race", "one", "{}", NOW);
+            var start = new CountDownLatch(1);
+            var a =
+                    executor.submit(
+                            () -> {
+                                start.await();
+                                return first.claim(NOW, LEASE);
+                            });
+            var b =
+                    executor.submit(
+                            () -> {
+                                start.await();
+                                return second.claim(NOW, LEASE);
+                            });
+            start.countDown();
+            var claimA = a.get(5, TimeUnit.SECONDS);
+            var claimB = b.get(5, TimeUnit.SECONDS);
+            assertNotEquals(claimA.isPresent(), claimB.isPresent());
+            assertTrue(
+                    first.fail(
+                            claimA.or(() -> claimB).orElseThrow(),
+                            "INVALID_PDF",
+                            NOW.plusSeconds(1)));
+            assertEquals("INVALID_PDF", first.find("tenant-a", job.id()).orElseThrow().errorCode());
+            assertTrue(second.claim(NOW.plusSeconds(8), LEASE).isEmpty());
+            assertNotEquals(job.id(), second.enqueue("tenant-b", "race", "one", "{}", NOW).id());
+        }
+    }
+
+    @Test
+    void workerWritesAnActualPdfAndRecordsAFailedInput() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var mapper = new ObjectMapper();
+            var queue = new HighThroughputJobQueue(source);
+            var pipeline =
+                    new HighThroughputSidecarService(
+                            new HighThroughputRepository(source, mapper), mapper, new byte[32]);
+            var worker =
+                    new HighThroughputQueueWorker(
+                            queue, pipeline, mapper, Clock.fixed(NOW, ZoneOffset.UTC), LEASE);
+            byte[] input;
+            try (var pdf = new PDDocument();
+                    var output = new ByteArrayOutputStream()) {
+                pdf.addPage(new PDPage());
+                pdf.save(output);
+                input = output.toByteArray();
+            }
+            var request =
+                    new ExecutePipelineRequest(
+                            "rotate-pages",
+                            null,
+                            Base64.getEncoder().encodeToString(input),
+                            Map.of());
+            var queued = worker.submit("tenant-a", "rotate", request);
+            assertEquals(State.QUEUED, queued.state());
+            assertTrue(worker.runNext());
+            var completed = queue.find("tenant-a", queued.id()).orElseThrow();
+            assertEquals(State.COMPLETED, completed.state());
+            try (var pdf =
+                    Loader.loadPDF(
+                            pipeline.getJobArtifact("tenant-a", completed.resultId())
+                                    .orElseThrow())) {
+                assertEquals(90, pdf.getPage(0).getRotation());
+            }
+            assertEquals(completed, worker.submit("tenant-a", "rotate", request));
+            assertFalse(worker.runNext());
+            var invalid =
+                    worker.submit(
+                            "tenant-a",
+                            "invalid",
+                            new ExecutePipelineRequest(
+                                    "rotate-pages", null, "not-a-pdf", Map.of()));
+            assertTrue(worker.runNext());
+            assertEquals(
+                    "INVALID_PDF_JOB",
+                    queue.find("tenant-a", invalid.id()).orElseThrow().errorCode());
+        }
+    }
+
+    private static JdbcDataSource source() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL");
+        return source;
+    }
+
+    private static void migrate(java.sql.Connection keeper) throws Exception {
+        String migration = "/db/migration/V43_01_2__create_rj_stirling_pdf_f01_job_queue.sql";
+        try (var stream =
+                        Objects.requireNonNull(
+                                HighThroughputJobQueueTest.class.getResourceAsStream(migration));
+                var sql = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+            RunScript.execute(keeper, sql);
+        }
+    }
+}
