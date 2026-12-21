@@ -4,15 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.time.Clock;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.h2.tools.RunScript;
@@ -34,6 +27,14 @@ import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
 import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
 
 import tools.jackson.databind.ObjectMapper;
+
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 class AirGappedKeycloakProductionTest {
 
@@ -458,6 +459,71 @@ class AirGappedKeycloakProductionTest {
         assertTrue(reader.verifyPolicyDigest(replay.policy(), original.policyDigest()));
         assertTrue(reader.verifyAuditChain(replay.policy()));
         assertTrue(reader.findPolicyOptional(TENANT_B, original.id()).isEmpty());
+    }
+
+    @Test
+    void restrictedJdbcRoleUsesMigrationAndRollsBackFailedAudit() throws Exception {
+        String database = "jdbc:h2:mem:f08-" + java.util.UUID.randomUUID();
+        var owner = new JdbcDataSource();
+        owner.setURL(database + ";DB_CLOSE_DELAY=-1");
+        owner.setUser("sa");
+        var path = "/db/migration/V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql";
+        try (var conn = owner.getConnection();
+                var migration =
+                        new InputStreamReader(
+                                getClass().getResourceAsStream(path), StandardCharsets.UTF_8);
+                var stmt = conn.createStatement()) {
+            RunScript.execute(conn, migration);
+            stmt.execute("CREATE USER worker PASSWORD 'fixture'");
+            for (String table :
+                    List.of(
+                            "rj_stirling_pdf_core_f08_state_f08",
+                            "rj_stirling_pdf_core_f08_audit_f08")) {
+                stmt.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + table + " TO worker");
+            }
+            stmt.execute(
+                    "ALTER TABLE rj_stirling_pdf_core_f08_audit_f08 "
+                            + "ADD CONSTRAINT fixture_audit_actor CHECK (actor_id <> 'audit-reject')");
+        }
+        var worker = new JdbcDataSource();
+        worker.setURL(database);
+        worker.setUser("worker");
+        worker.setPassword("fixture");
+        try (var conn = worker.getConnection();
+                var stmt = conn.createStatement()) {
+            assertThrows(
+                    java.sql.SQLException.class,
+                    () -> stmt.execute("CREATE TABLE prohibited (id INT)"));
+        }
+        String fixtureKey = "configured-fixture-key-only-never-use-in-production";
+        var first =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(worker, objectMapper),
+                        objectMapper,
+                        fixtureKey);
+        var second =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(worker, objectMapper),
+                        objectMapper,
+                        fixtureKey);
+        var request = validProvisionRequest(TENANT_A, "rollback-key", "v1");
+        var created = first.provisionPolicy(TENANT_A, "actor", request).policy();
+        var transition = new LifecycleHookRequest("ACTIVE", 1L, null, null);
+
+        assertThrows(
+                IllegalStateException.class,
+                () ->
+                        first.transitionLifecycle(
+                                TENANT_A, "audit-reject", created.id(), transition));
+        var persisted = second.getPolicy(TENANT_A, created.id());
+        assertEquals("PROVISIONED", persisted.state());
+        assertEquals(1L, persisted.version());
+        assertEquals(created.auditChecksum(), persisted.auditChecksum());
+        assertEquals(1, persisted.auditTrail().size());
+        var activated = second.transitionLifecycle(TENANT_A, "actor", created.id(), transition);
+        assertEquals(2L, activated.version());
+        assertEquals(2, activated.auditTrail().size());
+        assertTrue(first.verifyAuditChain(first.getPolicy(TENANT_A, created.id())));
     }
 
     private static MockHttpServletRequest bearerRequest(String token, String tenantHeader) {

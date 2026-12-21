@@ -1,5 +1,19 @@
 package stirling.software.SPDF.airgapped;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Repository;
+
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyConflictException;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -18,24 +32,10 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import javax.sql.DataSource;
 
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Repository;
-
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyConflictException;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
-
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
-
 /**
- * JDBC-backed repository for air-gapped Keycloak/ReBAC policy state and audit chains. Automatically
- * initializes DDL on first active connection and maintains a thread-safe in-memory store when no
- * DataSource bean is active in unit tests.
+ * JDBC-backed repository for air-gapped Keycloak/ReBAC policy state and audit chains. Uses a
+ * versioned migration and maintains a thread-safe in-memory store when no DataSource bean is active
+ * in unit tests.
  */
 @Repository
 public class AirGappedKeycloakRepository {
@@ -44,56 +44,12 @@ public class AirGappedKeycloakRepository {
     public static final String CODE_VERSION_CONFLICT = "OPTIMISTIC_LOCK_CONFLICT";
     public static final String CODE_POLICY_NOT_FOUND = "POLICY_NOT_FOUND";
 
-    private static final String DDL_STATE_TABLE =
-            """
-            CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f08_state_f08 (
-                id VARCHAR(64) PRIMARY KEY,
-                tenant_id VARCHAR(128) NOT NULL,
-                idempotency_key VARCHAR(128) NOT NULL,
-                payload_sha256 VARCHAR(64) NOT NULL,
-                state VARCHAR(32) NOT NULL,
-                version BIGINT NOT NULL,
-                realm_name VARCHAR(128) NOT NULL,
-                abi_version VARCHAR(16) NOT NULL,
-                policy_digest VARCHAR(64) NOT NULL,
-                audit_checksum VARCHAR(64) NOT NULL,
-                degraded_fallback_used BOOLEAN NOT NULL DEFAULT FALSE,
-                latency_ms BIGINT NOT NULL DEFAULT 0,
-                manifest_json TEXT,
-                created_at TIMESTAMP NOT NULL,
-                updated_at TIMESTAMP NOT NULL,
-                CONSTRAINT uq_rj_stirling_pdf_core_f08_tenant_idem UNIQUE (tenant_id, idempotency_key)
-            )
-            """;
-
-    private static final String DDL_AUDIT_TABLE =
-            """
-            CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f08_audit_f08 (
-                id VARCHAR(64) PRIMARY KEY,
-                policy_id VARCHAR(64) NOT NULL,
-                tenant_id VARCHAR(128) NOT NULL,
-                sequence_num INT NOT NULL,
-                from_state VARCHAR(32) NOT NULL,
-                to_state VARCHAR(32) NOT NULL,
-                actor_id VARCHAR(128) NOT NULL,
-                event_type VARCHAR(128) NOT NULL,
-                reason VARCHAR(512),
-                prev_checksum VARCHAR(64) NOT NULL,
-                checksum VARCHAR(64) NOT NULL,
-                occurred_at TIMESTAMP NOT NULL,
-                CONSTRAINT fk_rj_stirling_pdf_core_f08_audit_policy
-                    FOREIGN KEY (policy_id)
-                    REFERENCES rj_stirling_pdf_core_f08_state_f08 (id)
-                    ON DELETE CASCADE
-            )
-            """;
-
     private record PersistedManifestPayload(
             List<PluginManifest> plugins, List<String> topologicalOrder) {}
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
-    private final AtomicBoolean ddlInitialized = new AtomicBoolean(false);
+    private final AtomicBoolean schemaReady = new AtomicBoolean(false);
     private final ReentrantLock writeLock = new ReentrantLock();
 
     private final ConcurrentHashMap<String, AirGappedPolicyRecord> policiesById =
@@ -222,7 +178,7 @@ public class AirGappedKeycloakRepository {
 
     public long countActivePolicies(String tenantId) {
         if (dataSource != null) {
-            ensureDdl();
+            ensureMigratedSchema();
             String sql =
                     "SELECT COUNT(*) FROM rj_stirling_pdf_core_f08_state_f08 "
                             + "WHERE tenant_id = ? AND state <> 'REVOKED'";
@@ -244,7 +200,7 @@ public class AirGappedKeycloakRepository {
     private Optional<AirGappedPolicyRecord> findByTenantAndIdempotencyKeyInternal(
             String tenantId, String idempotencyKey) {
         if (dataSource != null) {
-            ensureDdl();
+            ensureMigratedSchema();
             String sql =
                     "SELECT id FROM rj_stirling_pdf_core_f08_state_f08 "
                             + "WHERE tenant_id = ? AND idempotency_key = ?";
@@ -269,27 +225,30 @@ public class AirGappedKeycloakRepository {
         return Optional.ofNullable(policiesById.get(existingId));
     }
 
-    private void ensureDdl() {
-        if (dataSource == null || ddlInitialized.get()) {
+    private void ensureMigratedSchema() {
+        if (dataSource == null || schemaReady.get()) {
             return;
         }
-        synchronized (ddlInitialized) {
-            if (ddlInitialized.get()) {
+        synchronized (schemaReady) {
+            if (schemaReady.get()) {
                 return;
             }
             try (Connection conn = dataSource.getConnection();
                     Statement stmt = conn.createStatement()) {
-                stmt.execute(DDL_STATE_TABLE);
-                stmt.execute(DDL_AUDIT_TABLE);
-                ddlInitialized.set(true);
+                stmt.executeQuery("SELECT id FROM rj_stirling_pdf_core_f08_state_f08 WHERE 1 = 0")
+                        .close();
+                stmt.executeQuery("SELECT id FROM rj_stirling_pdf_core_f08_audit_f08 WHERE 1 = 0")
+                        .close();
+                schemaReady.set(true);
             } catch (SQLException ex) {
-                throw new IllegalStateException("Failed to initialize F08 DDL", ex);
+                throw new IllegalStateException(
+                        "Apply the R43-F08 database migration before using the policy service", ex);
             }
         }
     }
 
     private void insertIntoDatabase(AirGappedPolicyRecord record) {
-        ensureDdl();
+        ensureMigratedSchema();
         String insertStateSql =
                 "INSERT INTO rj_stirling_pdf_core_f08_state_f08 ("
                         + "id, tenant_id, idempotency_key, payload_sha256, state, version, "
@@ -348,7 +307,7 @@ public class AirGappedKeycloakRepository {
             AirGappedPolicyRecord updated,
             AirGappedAuditTransition newTransition,
             long expectedVersion) {
-        ensureDdl();
+        ensureMigratedSchema();
         String updateSql =
                 "UPDATE rj_stirling_pdf_core_f08_state_f08 "
                         + "SET state = ?, version = ?, abi_version = ?, policy_digest = ?, "
@@ -403,7 +362,7 @@ public class AirGappedKeycloakRepository {
     }
 
     private void deleteFromDatabase(String tenantId, String policyId) {
-        ensureDdl();
+        ensureMigratedSchema();
         String deleteAuditsSql =
                 "DELETE FROM rj_stirling_pdf_core_f08_audit_f08 WHERE policy_id = ? AND tenant_id = ?";
         String deleteStateSql =
@@ -436,7 +395,7 @@ public class AirGappedKeycloakRepository {
 
     private Optional<AirGappedPolicyRecord> selectFromDatabaseById(
             String tenantId, String policyId) {
-        ensureDdl();
+        ensureMigratedSchema();
         String sql =
                 "SELECT id, tenant_id, idempotency_key, payload_sha256, state, version, "
                         + "realm_name, abi_version, policy_digest, audit_checksum, "

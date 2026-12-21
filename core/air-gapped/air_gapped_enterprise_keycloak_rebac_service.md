@@ -10,7 +10,7 @@ Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` 
 
 1. **Layer 1 (Persistence)**:
    - Flyway migration `V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql` defines `rj_stirling_pdf_core_f08_state_f08` and child table `rj_stirling_pdf_core_f08_audit_f08` with `ON DELETE CASCADE` and composite uniqueness on `(tenant_id, idempotency_key)`.
-   - `AirGappedKeycloakRepository` uses `ObjectProvider<DataSource>` with automatic DDL initialization on first connection and a thread-safe in-memory mirror when no `DataSource` bean is active in unit tests.
+   - `AirGappedKeycloakRepository` uses `ObjectProvider<DataSource>` and checks that both tables from V43_08 are readable before serving JDBC requests. Apply the migration with a separate role; the application role only needs SELECT, INSERT, UPDATE and DELETE. Without a `DataSource`, the existing in-memory path is not durable.
 2. **Layer 2 (Domain Models & Service)**:
    - `AirGappedKeycloakModels` defines immutable Java records for manifests, capability grants, policy state, audit transitions, and tenant usage snapshots.
    - `AirGappedKeycloakService` enforces Kahn topological DAG validation (rejecting cycles and unknown dependencies with HTTP `400`), rejects outbound URL schemes in manifests in air-gapped mode (allowing only `local://`, `unix://`, `isolate://`, `inproc://`, `mem://`), computes `HmacSHA256` policy digests and `SHA-256` audit hash chains verified with constant-time `MessageDigest.isEqual`, and isolates per-tenant degraded-mode manifest validation via `ConcurrentHashMap.newKeySet()`.
