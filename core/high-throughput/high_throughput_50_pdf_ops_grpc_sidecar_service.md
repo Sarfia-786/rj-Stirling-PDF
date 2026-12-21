@@ -38,4 +38,16 @@ routes remain available.
   running worker. Transient database failures and expired work are capped at three
   attempts, and terminal jobs clear the stored input bytes.
 
-No gRPC transport, staging validation, or production throughput measurement is claimed.
+## gRPC transport boundary
+
+`app/core/src/main/proto/pdf_ops_sidecar_v1.proto` defines the versioned unary
+`stirling.r43.pdfops.v1.PdfOpsSidecar/Execute` contract. The Java adapter requires
+a trusted CA and a client certificate/private key. It verifies the server name,
+uses a 30-second deadline, disables automatic retries and rejects oversized or
+invalid PDF envelopes. Its fixture tests a real loopback mTLS connection and
+rejects both an untrusted server and an untrusted client.
+
+The HTTP and async workers still use PDFBox locally. The Java gRPC adapter is not
+yet connected to either worker and no sidecar service is enabled. The unary wire
+contract does not cover large-file streaming. Staging validation and production
+throughput have not been measured.
