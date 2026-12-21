@@ -1,21 +1,28 @@
 package stirling.software.SPDF.batchops;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+
+import javax.sql.DataSource;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -24,8 +31,11 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.h2.jdbcx.JdbcDataSource;
+import org.h2.tools.RunScript;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -50,6 +60,7 @@ class BatchWatermarkBatesProductionTest {
     private BatchWatermarkBatesRepository repository;
     private BatchWatermarkBatesService service;
     private BatchWatermarkBatesController controller;
+    private byte[] receiptSecret;
 
     private String pdfTwoPagesBase64;
     private String pdfOnePageBase64;
@@ -60,7 +71,7 @@ class BatchWatermarkBatesProductionTest {
         byte[] authSecret =
                 MessageDigest.getInstance("SHA-256")
                         .digest("test-auth-signing-key-r43-f05".getBytes(StandardCharsets.UTF_8));
-        byte[] receiptSecret =
+        receiptSecret =
                 MessageDigest.getInstance("SHA-256")
                         .digest("test-receipt-hmac-key-r43-f05".getBytes(StandardCharsets.UTF_8));
 
@@ -80,6 +91,155 @@ class BatchWatermarkBatesProductionTest {
 
         pdfTwoPagesBase64 = Base64.getEncoder().encodeToString(createSamplePdf("Exhibit Alpha", 2));
         pdfOnePageBase64 = Base64.getEncoder().encodeToString(createSamplePdf("Exhibit Beta", 1));
+    }
+
+    @Test
+    void mergedPdfSurvivesRestartAndKeepsTenantAndIntegrityBoundaries() throws Exception {
+        var dataSource = testDataSource();
+        try (var connection = dataSource.getConnection()) {
+            migrate(connection);
+            var writer = new BatchWatermarkBatesController(jdbcService(dataSource), authGuard);
+            var reader = new BatchWatermarkBatesController(jdbcService(dataSource), authGuard);
+            String tenant = "tenant-alpha";
+            String token =
+                    tokenCodec.issueBearerToken(
+                            tenant, "op-alpha", Set.of("OPERATOR"), Duration.ofHours(1));
+            String otherToken =
+                    tokenCodec.issueBearerToken(
+                            "tenant-other", "op-other", Set.of("OPERATOR"), Duration.ofHours(1));
+            var input = jdbcBatchRequest();
+            var created = writer.createJob(input, authedRequest("POST", token, tenant));
+            assertEquals(201, created.getStatusCode().value());
+            var record =
+                    assertInstanceOf(
+                            BatchJobRecord.class,
+                            assertInstanceOf(Map.class, created.getBody()).get("job"));
+            var original = writer.getArtifact(record.id(), authedRequest("GET", token, tenant));
+            assertEquals(200, original.getStatusCode().value());
+
+            var download = reader.getArtifact(record.id(), authedRequest("GET", token, tenant));
+            assertEquals(200, download.getStatusCode().value());
+            var pdf = assertInstanceOf(byte[].class, download.getBody());
+            assertArrayEquals(assertInstanceOf(byte[].class, original.getBody()), pdf);
+            try (var merged = Loader.loadPDF(pdf)) {
+                assertEquals(3, merged.getNumberOfPages());
+                String text = new PDFTextStripper().getText(merged);
+                assertTrue(text.contains("JDBC-00021"));
+                assertTrue(text.contains("JDBC-00023"));
+                assertTrue(text.replaceAll("\\s+", "").contains("INTERNAL"));
+            }
+            assertEquals(
+                    403,
+                    reader.getArtifact(
+                                    record.id(), authedRequest("GET", otherToken, "tenant-other"))
+                            .getStatusCode()
+                            .value());
+            var replay = reader.createJob(input, authedRequest("POST", token, tenant));
+            assertEquals(200, replay.getStatusCode().value());
+            assertEquals(
+                    record.id(),
+                    assertInstanceOf(
+                                    BatchJobRecord.class,
+                                    assertInstanceOf(Map.class, replay.getBody()).get("job"))
+                            .id());
+
+            try (var update =
+                    connection.prepareStatement(
+                            "UPDATE rj_stirling_pdf_core_f05_artifact_f05 SET artifact_bytes = ? WHERE job_id = ?")) {
+                update.setBytes(1, new byte[] {1, 2, 3});
+                update.setString(2, record.id());
+                assertEquals(1, update.executeUpdate());
+            }
+            assertEquals(
+                    409,
+                    reader.getArtifact(record.id(), authedRequest("GET", token, tenant))
+                            .getStatusCode()
+                            .value());
+            assertEquals(
+                    200,
+                    writer.deleteJob(record.id(), authedRequest("DELETE", token, tenant))
+                            .getStatusCode()
+                            .value());
+            assertEquals(
+                    404,
+                    reader.getArtifact(record.id(), authedRequest("GET", token, tenant))
+                            .getStatusCode()
+                            .value());
+            try (var statement = connection.createStatement();
+                    var rows =
+                            statement.executeQuery(
+                                    "SELECT COUNT(*) FROM rj_stirling_pdf_core_f05_artifact_f05")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void artifactWriteFailureRollsBackBatchStateAndAudit() throws Exception {
+        var dataSource = testDataSource();
+        try (var connection = dataSource.getConnection();
+                var statement = connection.createStatement()) {
+            migrate(connection);
+            statement.execute(
+                    "ALTER TABLE rj_stirling_pdf_core_f05_artifact_f05"
+                            + " ADD CONSTRAINT tiny_artifact CHECK (OCTET_LENGTH(artifact_bytes) < 4)");
+            var service = jdbcService(dataSource);
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.executeBatchJob("tenant-alpha", "op-alpha", jdbcBatchRequest()));
+            for (String table : List.of("state", "audit", "artifact")) {
+                try (var rows =
+                        statement.executeQuery(
+                                "SELECT COUNT(*) FROM rj_stirling_pdf_core_f05_"
+                                        + table
+                                        + "_f05")) {
+                    assertTrue(rows.next());
+                    assertEquals(0, rows.getInt(1), table);
+                }
+            }
+        }
+    }
+
+    private JdbcDataSource testDataSource() {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL");
+        return source;
+    }
+
+    private static void migrate(Connection connection) throws Exception {
+        for (String name :
+                List.of(
+                        "V43_05__create_rj_stirling_pdf_core_f05_state_f05.sql",
+                        "V43_05_1__persist_rj_stirling_pdf_f05_batch_artifacts.sql")) {
+            var resource = new ClassPathResource("db/migration/" + name);
+            try (var reader =
+                    new InputStreamReader(resource.getInputStream(), StandardCharsets.UTF_8)) {
+                RunScript.execute(connection, reader);
+            }
+        }
+    }
+
+    private BatchWatermarkBatesService jdbcService(DataSource source) {
+        return new BatchWatermarkBatesService(
+                new BatchWatermarkBatesRepository(source),
+                objectMapper,
+                null,
+                Clock.systemUTC(),
+                receiptSecret,
+                100L,
+                1000L);
+    }
+
+    private BatchJobRequest jdbcBatchRequest() {
+        return new BatchJobRequest(
+                "persisted-batch",
+                List.of(pdfTwoPagesBase64, pdfOnePageBase64),
+                "INTERNAL",
+                "JDBC",
+                21L,
+                5,
+                List.of());
     }
 
     @Test

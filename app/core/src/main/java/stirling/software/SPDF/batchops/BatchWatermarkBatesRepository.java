@@ -74,6 +74,18 @@ public class BatchWatermarkBatesRepository {
             )
             """;
 
+    private static final String DDL_ARTIFACT_TABLE =
+            """
+            CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f05_artifact_f05 (
+                job_id VARCHAR(64) PRIMARY KEY,
+                artifact_bytes BYTEA NOT NULL,
+                CONSTRAINT fk_rj_f05_artifact_job
+                    FOREIGN KEY (job_id)
+                    REFERENCES rj_stirling_pdf_core_f05_state_f05 (id)
+                    ON DELETE CASCADE
+            )
+            """;
+
     private final ObjectProvider<DataSource> dataSourceProvider;
     private final DataSource directDataSource;
     private final AtomicBoolean ddlInitialized = new AtomicBoolean(false);
@@ -104,6 +116,7 @@ public class BatchWatermarkBatesRepository {
     public BatchJobRecord saveNewJob(
             BatchJobRecord record, byte[] artifactBytes, List<BatchAuditEntry> initialAudits) {
         Objects.requireNonNull(record, "record must not be null");
+        Objects.requireNonNull(artifactBytes, "artifactBytes must not be null");
         String compositeKey = compositeKey(record.tenantId(), record.idempotencyKey());
         synchronized (writeLock) {
             if (jobIdByCompositeKey.containsKey(compositeKey)) {
@@ -113,11 +126,11 @@ public class BatchWatermarkBatesRepository {
             }
             DataSource ds = resolveDataSource();
             if (ds != null) {
-                insertJobJdbc(ds, record, initialAudits);
+                insertJobJdbc(ds, record, artifactBytes, initialAudits);
             }
             jobsById.put(record.id(), record);
             jobIdByCompositeKey.put(compositeKey, record.id());
-            if (artifactBytes != null) {
+            if (ds == null) {
                 artifactsByJobId.put(record.id(), artifactBytes.clone());
             }
             CopyOnWriteArrayList<BatchAuditEntry> auditList = new CopyOnWriteArrayList<>();
@@ -175,12 +188,36 @@ public class BatchWatermarkBatesRepository {
         return Optional.empty();
     }
 
-    public Optional<byte[]> findArtifactBytes(String jobId) {
-        if (jobId == null || jobId.isBlank()) {
+    public Optional<byte[]> findArtifactBytes(String tenantId, String jobId) {
+        if (tenantId == null || tenantId.isBlank() || jobId == null || jobId.isBlank()) {
             return Optional.empty();
         }
-        byte[] bytes = artifactsByJobId.get(jobId);
-        return bytes == null ? Optional.empty() : Optional.of(bytes.clone());
+        DataSource ds = resolveDataSource();
+        if (ds == null) {
+            return findById(jobId)
+                    .filter(record -> tenantId.equals(record.tenantId()))
+                    .map(record -> artifactsByJobId.get(jobId))
+                    .map(byte[]::clone);
+        }
+        String sql =
+                """
+                SELECT artifact.artifact_bytes
+                  FROM rj_stirling_pdf_core_f05_artifact_f05 artifact
+                  JOIN rj_stirling_pdf_core_f05_state_f05 job ON artifact.job_id = job.id
+                 WHERE job.tenant_id = ? AND job.id = ?
+                """;
+        try (Connection conn = ds.getConnection()) {
+            ensureDdlInitialized(conn);
+            try (PreparedStatement query = conn.prepareStatement(sql)) {
+                query.setString(1, tenantId);
+                query.setString(2, jobId);
+                try (ResultSet rows = query.executeQuery()) {
+                    return rows.next() ? Optional.of(rows.getBytes(1)) : Optional.empty();
+                }
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to read batch artifact", ex);
+        }
     }
 
     public List<BatchAuditEntry> findAuditEntries(String jobId) {
@@ -314,15 +351,36 @@ public class BatchWatermarkBatesRepository {
                 return;
             }
             try (Statement stmt = conn.createStatement()) {
-                stmt.execute(DDL_STATE_TABLE);
-                stmt.execute(DDL_AUDIT_TABLE);
+                try {
+                    stmt.execute(
+                            """
+                            SELECT job.id, audit.audit_id, artifact.job_id
+                              FROM rj_stirling_pdf_core_f05_state_f05 job
+                              CROSS JOIN rj_stirling_pdf_core_f05_audit_f05 audit
+                              CROSS JOIN rj_stirling_pdf_core_f05_artifact_f05 artifact
+                             WHERE 1 = 0
+                            """);
+                } catch (SQLException probeFailure) {
+                    String state = probeFailure.getSQLState();
+                    if (!"42P01".equals(state)
+                            && !"42S02".equals(state)
+                            && !"42S04".equals(state)) {
+                        throw probeFailure;
+                    }
+                    stmt.execute(DDL_STATE_TABLE);
+                    stmt.execute(DDL_AUDIT_TABLE);
+                    stmt.execute(DDL_ARTIFACT_TABLE);
+                }
             }
             ddlInitialized.set(true);
         }
     }
 
     private void insertJobJdbc(
-            DataSource ds, BatchJobRecord record, List<BatchAuditEntry> initialAudits) {
+            DataSource ds,
+            BatchJobRecord record,
+            byte[] artifactBytes,
+            List<BatchAuditEntry> initialAudits) {
         String insertStateSql =
                 """
                 INSERT INTO rj_stirling_pdf_core_f05_state_f05 (
@@ -381,6 +439,14 @@ public class BatchWatermarkBatesRepository {
                         }
                         ps.executeBatch();
                     }
+                }
+                try (PreparedStatement artifact =
+                        conn.prepareStatement(
+                                "INSERT INTO rj_stirling_pdf_core_f05_artifact_f05"
+                                        + " (job_id, artifact_bytes) VALUES (?, ?)")) {
+                    artifact.setString(1, record.id());
+                    artifact.setBytes(2, artifactBytes);
+                    artifact.executeUpdate();
                 }
                 conn.commit();
             } catch (SQLException ex) {
@@ -596,7 +662,6 @@ public class BatchWatermarkBatesRepository {
     }
 
     private static boolean isUniqueConstraintViolation(SQLException ex) {
-        String sqlState = ex.getSQLState();
-        return sqlState != null && sqlState.startsWith("23");
+        return "23505".equals(ex.getSQLState());
     }
 }

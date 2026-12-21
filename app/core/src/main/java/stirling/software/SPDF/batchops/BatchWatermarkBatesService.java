@@ -269,12 +269,16 @@ public class BatchWatermarkBatesService {
         BatchJobRecord record = getJob(tenantId, jobId);
         byte[] bytes =
                 repository
-                        .findArtifactBytes(jobId)
+                        .findArtifactBytes(tenantId, jobId)
                         .orElseThrow(
                                 () ->
                                         new NotFoundException(
                                                 "ARTIFACT_NOT_FOUND",
                                                 "Artifact bytes not found for job: " + jobId));
+        if (!verifyReceipt(bytes, record.outputSha256(), record.outputHmac())) {
+            throw new ConflictException(
+                    "ARTIFACT_INTEGRITY_FAILURE", "Stored batch artifact failed verification");
+        }
         return new ArtifactDownload(record, bytes);
     }
 

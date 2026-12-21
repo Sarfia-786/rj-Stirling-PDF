@@ -162,6 +162,9 @@ public class BatchWatermarkBatesController {
         } catch (ForbiddenTenantException ex) {
             return errorResponse(
                     HttpStatus.FORBIDDEN, ex.getErrorCode(), ex.getMessage(), correlationId);
+        } catch (ConflictException ex) {
+            return errorResponse(
+                    HttpStatus.CONFLICT, ex.getErrorCode(), ex.getMessage(), correlationId);
         } catch (NotFoundException ex) {
             return errorResponse(
                     HttpStatus.NOT_FOUND, ex.getErrorCode(), ex.getMessage(), correlationId);

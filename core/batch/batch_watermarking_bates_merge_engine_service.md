@@ -27,3 +27,12 @@ The Batch Watermarking, Bates & Merge Engine provides deterministic multi-PDF me
    - Adapter: `core/batch/batch_watermarking_bates_merge_engine_adapter.yaml`
    - UI Panel: `frontend/src/editor/core/features/batch1/BatchWatermarkBatesPanel.tsx`
    - Production Test Suite: `BatchWatermarkBatesProductionTest`
+
+## Durable batch downloads
+
+Apply `V43_05_1__persist_rj_stirling_pdf_f05_batch_artifacts.sql` after the
+initial F05 migration. With a JDBC data source, the batch record, initial audit
+and artifact bytes commit in a single transaction. Downloads are tenant-scoped
+and verify the persisted receipt before sending bytes. Configure the same
+receipt signing key (`stirling.batchops.hmac-secret`) on all replicas. Deleting the job also deletes its artifact.
+This migration cannot recover bytes from jobs created before artifact persistence.
