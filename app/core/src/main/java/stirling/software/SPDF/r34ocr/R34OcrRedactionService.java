@@ -317,10 +317,18 @@ public class R34OcrRedactionService {
             try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
                 PDFTextStripper stripper = new PDFTextStripper();
                 int pages = doc.getNumberOfPages();
+                if (pages == 0) {
+                    throw new IllegalArgumentException("PDF must contain at least one page");
+                }
                 for (int p = 1; p <= pages; p++) {
                     stripper.setStartPage(p);
                     stripper.setEndPage(p);
-                    pageTexts.add(stripper.getText(doc));
+                    String text = stripper.getText(doc);
+                    if (text.isBlank()) {
+                        throw new IllegalArgumentException(
+                                "No extractable text on PDF page " + p + "; OCR is required");
+                    }
+                    pageTexts.add(text);
                 }
             } catch (IOException ex) {
                 throw new IllegalArgumentException("Corrupt or unreadable PDF payload", ex);

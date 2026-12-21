@@ -2,6 +2,9 @@ package stirling.software.SPDF.r34ocr;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -16,6 +19,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,6 +67,58 @@ class R34OcrRedactionProductionTest {
             }
             doc.save(baos);
             piiPdfBase64 = Base64.getEncoder().encodeToString(baos.toByteArray());
+        }
+    }
+
+    @Test
+    void imageOnlyAndMixedPdfFailClosedWithoutRecordingACompletedRequest() throws Exception {
+        String token =
+                tokenCodec.issueBearerToken(
+                        "tenant-a", "op-a", Set.of("OPERATOR"), Duration.ofHours(1));
+        MockHttpServletRequest req = authReq(token);
+        for (boolean withTextPage : new boolean[] {false, true}) {
+            String idempotencyKey = "scan-" + withTextPage;
+            var image = new BufferedImage(560, 120, BufferedImage.TYPE_INT_RGB);
+            var graphics = image.createGraphics();
+            try {
+                graphics.setColor(Color.WHITE);
+                graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
+                graphics.setColor(Color.BLACK);
+                graphics.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 28));
+                graphics.drawString("Scan: sample@example.test", 12, 70);
+            } finally {
+                graphics.dispose();
+            }
+            String scan;
+            try (var document =
+                            withTextPage
+                                    ? Loader.loadPDF(Base64.getDecoder().decode(piiPdfBase64))
+                                    : new PDDocument();
+                    var bytes = new ByteArrayOutputStream()) {
+                var scanPage = new PDPage();
+                document.addPage(scanPage);
+                try (var content = new PDPageContentStream(document, scanPage)) {
+                    content.drawImage(LosslessFactory.createFromImage(document, image), 24, 600);
+                }
+                document.save(bytes);
+                scan = Base64.getEncoder().encodeToString(bytes.toByteArray());
+            }
+            var rejected =
+                    controller.submitRedaction(
+                            req,
+                            idempotencyKey,
+                            new OcrRedactRequest(scan, null, List.of("EMAIL"), true, 16));
+            assertEquals(400, rejected.getStatusCode().value());
+            var corrected =
+                    controller.submitRedaction(
+                            req,
+                            idempotencyKey,
+                            new OcrRedactRequest(piiPdfBase64, null, List.of("EMAIL"), true, 16));
+            assertEquals(200, corrected.getStatusCode().value());
+            assertEquals(
+                    1,
+                    assertInstanceOf(OcrRedactionRecord.class, corrected.getBody())
+                            .piiEntitiesRedacted());
         }
     }
 
