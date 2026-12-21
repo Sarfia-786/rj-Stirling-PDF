@@ -32,7 +32,7 @@ final class HighThroughputJobQueue {
             String errorCode,
             Instant updatedAt) {}
 
-    record Lease(Job job, String leaseId, String requestJson) {}
+    record Lease(Job job, String leaseId, String requestJson, int attempt) {}
 
     static final class ReplayConflict extends IllegalArgumentException {
         ReplayConflict() {
@@ -41,8 +41,10 @@ final class HighThroughputJobQueue {
     }
 
     private static final String TABLE = "rj_stirling_pdf_core_f01_queue_f01";
+    private static final int MAX_ATTEMPTS = 3;
     private static final String ELIGIBLE =
-            "(state = 'QUEUED' OR (state = 'RUNNING' AND lease_until <= ?))";
+            "((state = 'QUEUED' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))"
+                    + " OR (state = 'RUNNING' AND lease_until <= ?))";
     private final DataSource dataSource;
 
     HighThroughputJobQueue(DataSource dataSource) {
@@ -88,7 +90,10 @@ final class HighThroughputJobQueue {
     void checkSchema() {
         try (var connection = dataSource.getConnection();
                 var statement =
-                        connection.prepareStatement("SELECT id FROM " + TABLE + " WHERE 1=0");
+                        connection.prepareStatement(
+                                "SELECT attempt_count, next_attempt_at FROM "
+                                        + TABLE
+                                        + " WHERE 1=0");
                 var rows = statement.executeQuery()) {
             rows.getMetaData();
         } catch (SQLException error) {
@@ -142,7 +147,7 @@ final class HighThroughputJobQueue {
                         connection.prepareStatement(
                                 "UPDATE "
                                         + TABLE
-                                        + " SET state = 'CANCELLED', updated_at = ?, request_json = NULL"
+                                        + " SET state = 'CANCELLED', updated_at = ?, request_json = NULL, next_attempt_at = NULL"
                                         + " WHERE tenant_id = ? AND id = ? AND state = 'QUEUED'")) {
             update.setTimestamp(1, Timestamp.from(now));
             update.setString(2, tenantId);
@@ -173,23 +178,33 @@ final class HighThroughputJobQueue {
                                 "UPDATE "
                                         + TABLE
                                         + " SET state = 'RUNNING', lease_id = ?, lease_until = ?,"
-                                        + " updated_at = ? WHERE id = ? AND "
+                                        + " updated_at = ?, attempt_count = attempt_count + 1, next_attempt_at = NULL"
+                                        + " WHERE id = ? AND attempt_count = ? AND "
                                         + ELIGIBLE)) {
             select.setTimestamp(1, Timestamp.from(now));
+            select.setTimestamp(2, Timestamp.from(now));
             Job candidate;
             String request;
+            int attempts;
             try (var rows = select.executeQuery()) {
                 if (!rows.next()) {
                     return Optional.empty();
                 }
                 candidate = readJob(rows);
                 request = rows.getString("request_json");
+                attempts = rows.getInt("attempt_count");
+            }
+            if (attempts >= MAX_ATTEMPTS) {
+                expireExhausted(connection, candidate.id(), now);
+                return Optional.empty();
             }
             update.setString(1, leaseId);
             update.setTimestamp(2, Timestamp.from(until));
             update.setTimestamp(3, Timestamp.from(now));
             update.setString(4, candidate.id());
-            update.setTimestamp(5, Timestamp.from(now));
+            update.setInt(5, attempts);
+            update.setTimestamp(6, Timestamp.from(now));
+            update.setTimestamp(7, Timestamp.from(now));
             if (update.executeUpdate() != 1) {
                 return Optional.empty();
             }
@@ -202,9 +217,54 @@ final class HighThroughputJobQueue {
                             null,
                             null,
                             now);
-            return Optional.of(new Lease(running, leaseId, request));
+            return Optional.of(new Lease(running, leaseId, request, attempts + 1));
         } catch (SQLException error) {
             throw databaseFailure("claim", error);
+        }
+    }
+
+    private void expireExhausted(Connection connection, String id, Instant now)
+            throws SQLException {
+        try (var update =
+                connection.prepareStatement(
+                        "UPDATE "
+                                + TABLE
+                                + " SET state = 'FAILED', error_code = 'RETRY_EXHAUSTED', updated_at = ?,"
+                                + " request_json = NULL, lease_id = NULL, lease_until = NULL, next_attempt_at = NULL"
+                                + " WHERE id = ? AND attempt_count >= ? AND "
+                                + ELIGIBLE)) {
+            update.setTimestamp(1, Timestamp.from(now));
+            update.setString(2, id);
+            update.setInt(3, MAX_ATTEMPTS);
+            update.setTimestamp(4, Timestamp.from(now));
+            update.setTimestamp(5, Timestamp.from(now));
+            update.executeUpdate();
+        }
+    }
+
+    boolean retryTransient(Lease lease, Instant now) {
+        if (lease.attempt() >= MAX_ATTEMPTS) {
+            return fail(lease, "RETRY_EXHAUSTED", now);
+        }
+        long delaySeconds = 2L << (lease.attempt() - 1);
+        try (var connection = dataSource.getConnection();
+                var update =
+                        connection.prepareStatement(
+                                "UPDATE "
+                                        + TABLE
+                                        + " SET state = 'QUEUED', next_attempt_at = ?, updated_at = ?,"
+                                        + " lease_id = NULL, lease_until = NULL"
+                                        + " WHERE id = ? AND tenant_id = ? AND state = 'RUNNING'"
+                                        + " AND lease_id = ? AND lease_until > ?")) {
+            update.setTimestamp(1, Timestamp.from(now.plusSeconds(delaySeconds)));
+            update.setTimestamp(2, Timestamp.from(now));
+            update.setString(3, lease.job().id());
+            update.setString(4, lease.job().tenantId());
+            update.setString(5, lease.leaseId());
+            update.setTimestamp(6, Timestamp.from(now));
+            return update.executeUpdate() == 1;
+        } catch (SQLException error) {
+            throw databaseFailure("retry transient failure", error);
         }
     }
 

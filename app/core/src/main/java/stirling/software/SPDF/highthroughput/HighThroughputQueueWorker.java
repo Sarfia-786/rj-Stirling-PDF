@@ -1,5 +1,8 @@
 package stirling.software.SPDF.highthroughput;
 
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
@@ -97,7 +100,33 @@ final class HighThroughputQueueWorker {
                             .id();
         } catch (IllegalArgumentException error) {
             return queue.fail(lease, "INVALID_PDF_JOB", clock.instant());
+        } catch (RuntimeException error) {
+            if (isTransientDatabaseFailure(error)) {
+                return queue.retryTransient(lease, clock.instant());
+            }
+            LOG.warn("PDF job failed: {}", error.getClass().getSimpleName());
+            return queue.fail(lease, "WORKER_FAILED", clock.instant());
         }
         return queue.complete(lease, resultId, clock.instant());
+    }
+
+    private static boolean isTransientDatabaseFailure(Throwable error) {
+        for (int depth = 0; error != null && depth < 8; depth++, error = error.getCause()) {
+            if (error instanceof SQLTransientException
+                    || error instanceof SQLRecoverableException) {
+                return true;
+            }
+            if (error instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if (state != null
+                        && (state.startsWith("08")
+                                || state.equals("40001")
+                                || state.equals("40P01")
+                                || state.equals("55P03"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

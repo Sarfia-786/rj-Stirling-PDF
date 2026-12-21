@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -171,6 +173,121 @@ class HighThroughputJobQueueTest {
             assertEquals(
                     "INVALID_PDF_JOB",
                     queue.find("tenant-a", invalid.id()).orElseThrow().errorCode());
+        }
+    }
+
+    @Test
+    void workerRetriesTransientDatabaseFailureThenPersistsTheRealPdf() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var mapper = new ObjectMapper();
+            var queue = new HighThroughputJobQueue(source);
+            var calls = new AtomicInteger();
+            var pipeline =
+                    new HighThroughputSidecarService(
+                            new HighThroughputRepository(source, mapper), mapper, new byte[32]) {
+                        @Override
+                        HighThroughputModels.SidecarJobRecord executeQueuedPipeline(
+                                String tenantId, String queueId, ExecutePipelineRequest request) {
+                            if (calls.getAndIncrement() == 0) {
+                                throw new IllegalStateException(
+                                        new SQLTransientConnectionException("fixture"));
+                            }
+                            return super.executeQueuedPipeline(tenantId, queueId, request);
+                        }
+                    };
+            byte[] input;
+            try (var pdf = new PDDocument();
+                    var output = new ByteArrayOutputStream()) {
+                pdf.addPage(new PDPage());
+                pdf.save(output);
+                input = output.toByteArray();
+            }
+            var request =
+                    new ExecutePipelineRequest(
+                            "rotate-pages",
+                            null,
+                            Base64.getEncoder().encodeToString(input),
+                            Map.of());
+            var first =
+                    new HighThroughputQueueWorker(
+                            queue, pipeline, mapper, Clock.fixed(NOW, ZoneOffset.UTC), LEASE);
+            var job = first.submit("tenant-a", "retry-me", request);
+            assertTrue(first.runNext());
+            assertEquals(State.QUEUED, queue.find("tenant-a", job.id()).orElseThrow().state());
+            assertFalse(first.runNext());
+            assertTrue(queue.claim(NOW.plusSeconds(1), LEASE).isEmpty());
+            var second =
+                    new HighThroughputQueueWorker(
+                            new HighThroughputJobQueue(source),
+                            pipeline,
+                            mapper,
+                            Clock.fixed(NOW.plusSeconds(2), ZoneOffset.UTC),
+                            LEASE);
+            assertTrue(second.runNext());
+            assertEquals(2, calls.get());
+            var result = queue.find("tenant-a", job.id()).orElseThrow();
+            assertEquals(State.COMPLETED, result.state());
+            assertEquals(result, first.submit("tenant-a", "retry-me", request));
+            try (var pdf =
+                    Loader.loadPDF(
+                            pipeline.getJobArtifact("tenant-a", result.resultId()).orElseThrow())) {
+                assertEquals(90, pdf.getPage(0).getRotation());
+            }
+        }
+    }
+
+    @Test
+    void persistentTransientFailureStopsAfterThreeClaimsAndClearsPayload() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var queue = new HighThroughputJobQueue(source);
+            var job = queue.enqueue("tenant-a", "three-attempts", "one", "payload", NOW);
+            var first = queue.claim(NOW, LEASE).orElseThrow();
+            assertEquals(1, first.attempt());
+            assertTrue(queue.retryTransient(first, NOW));
+            assertFalse(queue.complete(first, "stale", NOW.plusSeconds(1)));
+            var second = queue.claim(NOW.plusSeconds(2), LEASE).orElseThrow();
+            assertEquals(2, second.attempt());
+            assertTrue(queue.retryTransient(second, NOW.plusSeconds(2)));
+            assertTrue(queue.claim(NOW.plusSeconds(5), LEASE).isEmpty());
+            var third = queue.claim(NOW.plusSeconds(6), LEASE).orElseThrow();
+            assertEquals(3, third.attempt());
+            assertTrue(queue.retryTransient(third, NOW.plusSeconds(7)));
+            var terminal = queue.find("tenant-a", job.id()).orElseThrow();
+            assertEquals(State.FAILED, terminal.state());
+            assertEquals("RETRY_EXHAUSTED", terminal.errorCode());
+            assertTrue(queue.claim(NOW.plusSeconds(60), LEASE).isEmpty());
+            try (var statement = keeper.createStatement();
+                    var rows =
+                            statement.executeQuery(
+                                    "SELECT request_json FROM rj_stirling_pdf_core_f01_queue_f01")) {
+                assertTrue(rows.next());
+                assertNull(rows.getString(1));
+            }
+        }
+    }
+
+    @Test
+    void thirdExpiredLeaseIsTerminalAndDoesNotBlockTheNextJob() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var queue = new HighThroughputJobQueue(source);
+            var job = queue.enqueue("tenant-a", "crashing-worker", "one", "payload", NOW);
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                var lease = queue.claim(NOW.plusSeconds(5L * (attempt - 1)), LEASE).orElseThrow();
+                assertEquals(attempt, lease.attempt());
+            }
+            var other =
+                    queue.enqueue("tenant-b", "healthy-job", "one", "payload", NOW.plusSeconds(1));
+            assertTrue(queue.claim(NOW.plusSeconds(15), LEASE).isEmpty());
+            assertEquals(
+                    "RETRY_EXHAUSTED", queue.find("tenant-a", job.id()).orElseThrow().errorCode());
+            assertEquals(
+                    other.id(), queue.claim(NOW.plusSeconds(15), LEASE).orElseThrow().job().id());
         }
     }
 
@@ -432,7 +549,8 @@ class HighThroughputJobQueueTest {
         for (String migration :
                 new String[] {
                     "/db/migration/V43_01_2__create_rj_stirling_pdf_f01_job_queue.sql",
-                    "/db/migration/V43_01_3__allow_rj_stirling_pdf_f01_queue_cancellation.sql"
+                    "/db/migration/V43_01_3__allow_rj_stirling_pdf_f01_queue_cancellation.sql",
+                    "/db/migration/V43_01_4__bound_rj_stirling_pdf_f01_queue_retries.sql"
                 }) {
             try (var stream =
                             Objects.requireNonNull(
