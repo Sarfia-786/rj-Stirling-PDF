@@ -164,10 +164,16 @@ describe("HighThroughputSidecarPanel", () => {
     });
     expect(screen.queryByRole("button", { name: "Download PDF" })).toBeNull();
     await act(async () => {
-      send('NING","resultId":null}\r\n\r');
+      send('NING","resultId":null,"completedSteps":1,"totalSteps":2}\r\n\r');
       send("\n");
     });
     await screen.findByText("Processing PDF");
+    expect(await screen.findByText("1 of 2 steps completed")).toBeTruthy();
+    const progress = screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "PDF operation progress",
+    });
+    expect(progress.value).toBe(1);
+    expect(progress.max).toBe(2);
     await act(async () => {
       send(
         'event:status\ndata: {"id":"job-1","state":"COMPLETED","resultId":"result-1"}\n\n',

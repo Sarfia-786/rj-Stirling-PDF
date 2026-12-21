@@ -15,7 +15,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -189,12 +191,16 @@ class HighThroughputJobQueueTest {
                             new HighThroughputRepository(source, mapper), mapper, new byte[32]) {
                         @Override
                         HighThroughputModels.SidecarJobRecord executeQueuedPipeline(
-                                String tenantId, String queueId, ExecutePipelineRequest request) {
+                                String tenantId,
+                                String queueId,
+                                ExecutePipelineRequest request,
+                                ProgressListener progress) {
                             if (calls.getAndIncrement() == 0) {
                                 throw new IllegalStateException(
                                         new SQLTransientConnectionException("fixture"));
                             }
-                            return super.executeQueuedPipeline(tenantId, queueId, request);
+                            return super.executeQueuedPipeline(
+                                    tenantId, queueId, request, progress);
                         }
                     };
             byte[] input;
@@ -288,6 +294,77 @@ class HighThroughputJobQueueTest {
                     "RETRY_EXHAUSTED", queue.find("tenant-a", job.id()).orElseThrow().errorCode());
             assertEquals(
                     other.id(), queue.claim(NOW.plusSeconds(15), LEASE).orElseThrow().job().id());
+        }
+    }
+
+    @Test
+    void progressIsMonotonicAndOnlyTheLiveLeaseCanReportIt() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var queue = new HighThroughputJobQueue(source);
+            var queued = queue.enqueue("tenant-a", "steps", "fingerprint", "payload", NOW);
+            var first = queue.claim(NOW, LEASE).orElseThrow();
+            assertTrue(queue.reportProgress(first, 0, 2, NOW));
+            assertTrue(queue.reportProgress(first, 1, 2, NOW.plusSeconds(1)));
+            assertFalse(queue.reportProgress(first, 0, 2, NOW.plusSeconds(2)));
+            assertFalse(queue.reportProgress(first, 2, 3, NOW.plusSeconds(3)));
+            assertThrows(
+                    IllegalArgumentException.class, () -> queue.reportProgress(first, 3, 2, NOW));
+            assertEquals(1, queue.find("tenant-a", queued.id()).orElseThrow().completedSteps());
+            assertTrue(queue.find("tenant-b", queued.id()).isEmpty());
+            var replacement = queue.claim(NOW.plusSeconds(5), LEASE).orElseThrow();
+            assertEquals(0, queue.find("tenant-a", queued.id()).orElseThrow().totalSteps());
+            assertFalse(queue.reportProgress(first, 2, 2, NOW.plusSeconds(5)));
+            assertTrue(queue.reportProgress(replacement, 2, 2, NOW.plusSeconds(5)));
+            assertTrue(queue.complete(replacement, "result", NOW.plusSeconds(6)));
+            assertFalse(queue.reportProgress(replacement, 2, 2, NOW.plusSeconds(7)));
+            assertEquals(2, queue.find("tenant-a", queued.id()).orElseThrow().completedSteps());
+        }
+    }
+
+    @Test
+    void stageCallbacksFollowTheActualPdfExecutionOrder() throws Exception {
+        var source = source();
+        try (var keeper = source.getConnection()) {
+            migrate(keeper);
+            var mapper = new ObjectMapper();
+            var pipeline =
+                    new HighThroughputSidecarService(
+                            new HighThroughputRepository(source, mapper), mapper, new byte[32]);
+            byte[] input;
+            try (var pdf = new PDDocument();
+                    var output = new ByteArrayOutputStream()) {
+                pdf.addPage(new PDPage());
+                pdf.getDocumentInformation().setAuthor("test author");
+                pdf.save(output);
+                input = output.toByteArray();
+            }
+            var request =
+                    new ExecutePipelineRequest(
+                            null,
+                            List.of(
+                                    new HighThroughputModels.DagNode(
+                                            "meta", "strip-metadata", List.of("rotate"), Map.of()),
+                                    new HighThroughputModels.DagNode(
+                                            "rotate", "rotate-pages", List.of(), Map.of())),
+                            Base64.getEncoder().encodeToString(input),
+                            Map.of());
+            var progress = new ArrayList<String>();
+            var record =
+                    pipeline.executeQueuedPipeline(
+                            "tenant-a",
+                            "dag-progress",
+                            request,
+                            (completed, total) -> progress.add(completed + "/" + total));
+            assertEquals(List.of("0/2", "1/2", "2/2"), progress);
+            assertEquals(List.of("rotate", "meta"), record.executionOrder());
+            try (var pdf =
+                    Loader.loadPDF(
+                            pipeline.getJobArtifact("tenant-a", record.id()).orElseThrow())) {
+                assertEquals(90, pdf.getPage(0).getRotation());
+                assertNull(pdf.getDocumentInformation().getAuthor());
+            }
         }
     }
 
@@ -401,7 +478,20 @@ class HighThroughputJobQueueTest {
                 String encoded = Base64.getEncoder().encodeToString(input);
                 var request =
                         new ExecutePipelineRequest(
-                                "rotate-pages", null, encoded, Map.of("angle", 90));
+                                null,
+                                List.of(
+                                        new HighThroughputModels.DagNode(
+                                                "rotate",
+                                                "rotate-pages",
+                                                List.of(),
+                                                Map.of("angle", 90)),
+                                        new HighThroughputModels.DagNode(
+                                                "metadata",
+                                                "strip-metadata",
+                                                List.of("rotate"),
+                                                Map.of())),
+                                encoded,
+                                Map.of());
                 var submit =
                         mvc.perform(
                                         post(HighThroughputAsyncController.PATH)
@@ -513,6 +603,8 @@ class HighThroughputJobQueueTest {
                 assertTrue(updates.contains("event:status"));
                 assertTrue(updates.contains("\"state\":\"QUEUED\""));
                 assertTrue(updates.contains("\"state\":\"COMPLETED\""));
+                assertTrue(updates.contains("\"completedSteps\":2"));
+                assertTrue(updates.contains("\"totalSteps\":2"));
                 assertTrue(updates.contains("\"resultId\":\"" + result + "\""));
                 assertFalse(updates.contains("pdfBase64"));
                 assertFalse(updates.contains("tenant-a"));
@@ -550,7 +642,8 @@ class HighThroughputJobQueueTest {
                 new String[] {
                     "/db/migration/V43_01_2__create_rj_stirling_pdf_f01_job_queue.sql",
                     "/db/migration/V43_01_3__allow_rj_stirling_pdf_f01_queue_cancellation.sql",
-                    "/db/migration/V43_01_4__bound_rj_stirling_pdf_f01_queue_retries.sql"
+                    "/db/migration/V43_01_4__bound_rj_stirling_pdf_f01_queue_retries.sql",
+                    "/db/migration/V43_01_5__track_rj_stirling_pdf_f01_step_progress.sql"
                 }) {
             try (var stream =
                             Objects.requireNonNull(

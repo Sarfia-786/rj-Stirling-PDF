@@ -20,6 +20,9 @@ import tools.jackson.databind.ObjectMapper;
 /** Runs a single claimed job so a scheduler can control throughput and shutdown. */
 final class HighThroughputQueueWorker {
     private static final Logger LOG = LoggerFactory.getLogger(HighThroughputQueueWorker.class);
+
+    private static final class LeaseLost extends RuntimeException {}
+
     private final HighThroughputJobQueue queue;
     private final HighThroughputSidecarService pipeline;
     private final ObjectMapper mapper;
@@ -96,8 +99,18 @@ final class HighThroughputQueueWorker {
         try {
             resultId =
                     pipeline.executeQueuedPipeline(
-                                    lease.job().tenantId(), lease.job().id(), request)
+                                    lease.job().tenantId(),
+                                    lease.job().id(),
+                                    request,
+                                    (completed, total) -> {
+                                        if (!queue.reportProgress(
+                                                lease, completed, total, clock.instant())) {
+                                            throw new LeaseLost();
+                                        }
+                                    })
                             .id();
+        } catch (LeaseLost error) {
+            return false;
         } catch (IllegalArgumentException error) {
             return queue.fail(lease, "INVALID_PDF_JOB", clock.instant());
         } catch (RuntimeException error) {

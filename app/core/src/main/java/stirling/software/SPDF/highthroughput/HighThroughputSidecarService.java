@@ -119,16 +119,27 @@ public class HighThroughputSidecarService {
         if (key != null && key.startsWith(QUEUED_EXECUTION_PREFIX)) {
             throw new IllegalArgumentException("Idempotency-Key uses a reserved prefix");
         }
-        return execute(tenantId, key, request);
+        return execute(tenantId, key, request, (completed, total) -> {});
+    }
+
+    @FunctionalInterface
+    interface ProgressListener {
+        void update(int completed, int total);
     }
 
     SidecarJobRecord executeQueuedPipeline(
-            String tenantId, String queueId, ExecutePipelineRequest request) {
-        return execute(tenantId, QUEUED_EXECUTION_PREFIX + queueId, request);
+            String tenantId,
+            String queueId,
+            ExecutePipelineRequest request,
+            ProgressListener progress) {
+        return execute(tenantId, QUEUED_EXECUTION_PREFIX + queueId, request, progress);
     }
 
     private SidecarJobRecord execute(
-            String tenantId, String idempotencyKey, ExecutePipelineRequest request) {
+            String tenantId,
+            String idempotencyKey,
+            ExecutePipelineRequest request,
+            ProgressListener progress) {
         long startNanos = System.nanoTime();
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException("Idempotency-Key header is required");
@@ -150,9 +161,11 @@ public class HighThroughputSidecarService {
                         "IDEMPOTENCY_CONFLICT",
                         "Idempotency-Key already used with a divergent payload for this tenant");
             }
+            progress.update(topoOrder.size(), topoOrder.size());
             return prev;
         }
 
+        progress.update(0, topoOrder.size());
         byte[] inputPdfBytes = decodePdfBytes(request.pdfBase64());
         boolean degraded = isTenantDegraded(tenantId);
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -164,7 +177,7 @@ public class HighThroughputSidecarService {
         if (degraded) {
             summary.put("fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
         }
-        byte[] outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary);
+        byte[] outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary, progress);
 
         String outputSha256 = sha256Hex(outputBytes);
         String outputHmac = hmacSha256Hex(tenantId + "|" + outputSha256);
@@ -449,7 +462,8 @@ public class HighThroughputSidecarService {
             byte[] inputPdfBytes,
             List<DagNode> nodes,
             List<String> topoOrder,
-            Map<String, Object> summary) {
+            Map<String, Object> summary,
+            ProgressListener progress) {
         Map<String, DagNode> byId = new LinkedHashMap<>();
         for (DagNode n : nodes) {
             byId.put(n.nodeId(), n);
@@ -476,6 +490,7 @@ public class HighThroughputSidecarService {
                     throw new IllegalArgumentException(
                             "PDF operation is not implemented by the local worker: " + node.opId());
                 }
+                progress.update(executedOps.size(), topoOrder.size());
             }
             doc.save(baos);
             summary.put("pageCount", doc.getNumberOfPages());

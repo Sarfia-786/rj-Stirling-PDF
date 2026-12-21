@@ -30,7 +30,9 @@ final class HighThroughputJobQueue {
             State state,
             String resultId,
             String errorCode,
-            Instant updatedAt) {}
+            Instant updatedAt,
+            int completedSteps,
+            int totalSteps) {}
 
     record Lease(Job job, String leaseId, String requestJson, int attempt) {}
 
@@ -78,7 +80,7 @@ final class HighThroughputJobQueue {
             insert.setTimestamp(6, Timestamp.from(now));
             insert.setTimestamp(7, Timestamp.from(now));
             insert.executeUpdate();
-            return new Job(id, tenantId, key, State.QUEUED, null, null, now);
+            return new Job(id, tenantId, key, State.QUEUED, null, null, now, 0, 0);
         } catch (SQLException error) {
             if (!"23505".equals(error.getSQLState())) {
                 throw databaseFailure("enqueue", error);
@@ -91,7 +93,7 @@ final class HighThroughputJobQueue {
         try (var connection = dataSource.getConnection();
                 var statement =
                         connection.prepareStatement(
-                                "SELECT attempt_count, next_attempt_at FROM "
+                                "SELECT attempt_count, next_attempt_at, completed_steps, total_steps FROM "
                                         + TABLE
                                         + " WHERE 1=0");
                 var rows = statement.executeQuery()) {
@@ -130,7 +132,10 @@ final class HighThroughputJobQueue {
         try (var connection = dataSource.getConnection();
                 var select =
                         connection.prepareStatement(
-                                "SELECT * FROM " + TABLE + " WHERE tenant_id = ? AND id = ?")) {
+                                "SELECT id, tenant_id, idempotency_key, state, result_id, error_code,"
+                                        + " updated_at, completed_steps, total_steps FROM "
+                                        + TABLE
+                                        + " WHERE tenant_id = ? AND id = ?")) {
             select.setString(1, tenantId);
             select.setString(2, id);
             try (var rows = select.executeQuery()) {
@@ -178,7 +183,8 @@ final class HighThroughputJobQueue {
                                 "UPDATE "
                                         + TABLE
                                         + " SET state = 'RUNNING', lease_id = ?, lease_until = ?,"
-                                        + " updated_at = ?, attempt_count = attempt_count + 1, next_attempt_at = NULL"
+                                        + " updated_at = ?, attempt_count = attempt_count + 1, next_attempt_at = NULL,"
+                                        + " completed_steps = 0, total_steps = 0"
                                         + " WHERE id = ? AND attempt_count = ? AND "
                                         + ELIGIBLE)) {
             select.setTimestamp(1, Timestamp.from(now));
@@ -216,7 +222,9 @@ final class HighThroughputJobQueue {
                             State.RUNNING,
                             null,
                             null,
-                            now);
+                            now,
+                            0,
+                            0);
             return Optional.of(new Lease(running, leaseId, request, attempts + 1));
         } catch (SQLException error) {
             throw databaseFailure("claim", error);
@@ -253,7 +261,7 @@ final class HighThroughputJobQueue {
                                 "UPDATE "
                                         + TABLE
                                         + " SET state = 'QUEUED', next_attempt_at = ?, updated_at = ?,"
-                                        + " lease_id = NULL, lease_until = NULL"
+                                        + " lease_id = NULL, lease_until = NULL, completed_steps = 0, total_steps = 0"
                                         + " WHERE id = ? AND tenant_id = ? AND state = 'RUNNING'"
                                         + " AND lease_id = ? AND lease_until > ?")) {
             update.setTimestamp(1, Timestamp.from(now.plusSeconds(delaySeconds)));
@@ -265,6 +273,34 @@ final class HighThroughputJobQueue {
             return update.executeUpdate() == 1;
         } catch (SQLException error) {
             throw databaseFailure("retry transient failure", error);
+        }
+    }
+
+    boolean reportProgress(Lease lease, int completed, int total, Instant now) {
+        if (completed < 0 || completed > total || total < 1 || total > 64) {
+            throw new IllegalArgumentException("PDF step counts are outside the supported range");
+        }
+        try (var connection = dataSource.getConnection();
+                var update =
+                        connection.prepareStatement(
+                                "UPDATE "
+                                        + TABLE
+                                        + " SET completed_steps = ?, total_steps = ?, updated_at = ?"
+                                        + " WHERE id = ? AND tenant_id = ? AND state = 'RUNNING'"
+                                        + " AND lease_id = ? AND lease_until > ?"
+                                        + " AND completed_steps <= ? AND (total_steps = 0 OR total_steps = ?)")) {
+            update.setInt(1, completed);
+            update.setInt(2, total);
+            update.setTimestamp(3, Timestamp.from(now));
+            update.setString(4, lease.job().id());
+            update.setString(5, lease.job().tenantId());
+            update.setString(6, lease.leaseId());
+            update.setTimestamp(7, Timestamp.from(now));
+            update.setInt(8, completed);
+            update.setInt(9, total);
+            return update.executeUpdate() == 1;
+        } catch (SQLException error) {
+            throw databaseFailure("record step progress", error);
         }
     }
 
@@ -334,7 +370,9 @@ final class HighThroughputJobQueue {
                 State.valueOf(row.getString("state")),
                 row.getString("result_id"),
                 row.getString("error_code"),
-                row.getTimestamp("updated_at").toInstant());
+                row.getTimestamp("updated_at").toInstant(),
+                row.getInt("completed_steps"),
+                row.getInt("total_steps"));
     }
 
     private static IllegalStateException databaseFailure(String operation, SQLException error) {

@@ -132,10 +132,22 @@ final class HighThroughputAsyncController {
     }
 
     record JobStatus(
-            String id, String state, String resultId, String errorCode, Instant updatedAt) {
+            String id,
+            String state,
+            String resultId,
+            String errorCode,
+            Instant updatedAt,
+            int completedSteps,
+            int totalSteps) {
         static JobStatus from(HighThroughputJobQueue.Job job) {
             return new JobStatus(
-                    job.id(), job.state().name(), job.resultId(), job.errorCode(), job.updatedAt());
+                    job.id(),
+                    job.state().name(),
+                    job.resultId(),
+                    job.errorCode(),
+                    job.updatedAt(),
+                    job.completedSteps(),
+                    job.totalSteps());
         }
     }
 

@@ -13,6 +13,8 @@ interface JobStatus {
   id: string;
   state: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   resultId: string | null;
+  completedSteps?: number;
+  totalSteps?: number;
 }
 
 const DEFAULT_BASE =
@@ -44,6 +46,20 @@ function isPending(status: JobStatus) {
   return status.state === "QUEUED" || status.state === "RUNNING";
 }
 
+function jobProgress(status: Partial<JobStatus>) {
+  const { completedSteps, totalSteps } = status;
+  return typeof completedSteps === "number" &&
+    Number.isInteger(completedSteps) &&
+    typeof totalSteps === "number" &&
+    Number.isInteger(totalSteps) &&
+    completedSteps >= 0 &&
+    completedSteps <= totalSteps &&
+    totalSteps > 0 &&
+    totalSteps <= 64
+    ? { completedSteps, totalSteps }
+    : null;
+}
+
 function eventStatus(frame: string, expectedId: string): JobStatus | null {
   const lines = frame.split(/\r?\n/);
   if (!lines.some((line) => /^event: ?status$/.test(line))) return null;
@@ -55,8 +71,9 @@ function eventStatus(frame: string, expectedId: string): JobStatus | null {
     const value = JSON.parse(data) as Partial<JobStatus> | null;
     if (!value || value.id !== expectedId) return null;
     const { id, state, resultId } = value;
+    const progress = jobProgress(value);
     if (state === "COMPLETED" && typeof resultId === "string" && resultId) {
-      return { id, state, resultId };
+      return { id, state, resultId, ...progress };
     }
     if (
       state === "QUEUED" ||
@@ -64,7 +81,7 @@ function eventStatus(frame: string, expectedId: string): JobStatus | null {
       state === "FAILED" ||
       state === "CANCELLED"
     ) {
-      return { id, state, resultId: null };
+      return { id, state, resultId: null, ...progress };
     }
   } catch {
     return null;
@@ -413,6 +430,7 @@ export function HighThroughputSidecarPanel({
     });
 
   const resultId = job?.state === "COMPLETED" ? job.resultId : null;
+  const progress = job && jobProgress(job);
 
   const clearResult = () => {
     setJob(null);
@@ -484,6 +502,19 @@ export function HighThroughputSidecarPanel({
               }[job.state]
             }
           </p>
+          {progress && (
+            <div>
+              <progress
+                aria-label="PDF operation progress"
+                value={progress.completedSteps}
+                max={progress.totalSteps}
+              />
+              <span>
+                {progress.completedSteps} of {progress.totalSteps} steps
+                completed
+              </span>
+            </div>
+          )}
           {job.state === "QUEUED" && (
             <button
               type="button"
