@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.h2.jdbcx.JdbcDataSource;
+import org.h2.tools.RunScript;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -342,6 +345,119 @@ class AirGappedKeycloakProductionTest {
                         validProvisionRequest(TENANT_B, "idem-deg-b", "v1"));
         assertEquals(201, tenantBResp.getStatusCode().value());
         assertEquals(false, tenantBResp.getBody().get("degradedFallbackUsed"));
+    }
+
+    @Test
+    void missingPolicyKeyDoesNotCreateOrUpdatePolicy() {
+        var input = validProvisionRequest(TENANT_A, "stable-key", "v1");
+        var operator = bearerRequest(operatorTokenA, TENANT_A);
+        var original = controller.provisionPolicy(operator, input);
+        var policy = (AirGappedPolicyRecord) original.getBody().get("policy");
+        var notConfigured = new AirGappedKeycloakService(repository, objectMapper, "");
+        var disabledController = new AirGappedKeycloakController(authGuard, notConfigured);
+        var fresh = validProvisionRequest(TENANT_A, "not-reserved", "v1");
+
+        var unavailable = disabledController.provisionPolicy(operator, fresh);
+        assertEquals(503, unavailable.getStatusCode().value());
+        assertEquals("POLICY_KEY_UNAVAILABLE", unavailable.getBody().get("code"));
+        assertEquals(
+                503,
+                disabledController
+                        .transitionLifecycle(
+                                operator,
+                                policy.id(),
+                                new LifecycleHookRequest("ACTIVE", 1L, null, null))
+                        .getStatusCode()
+                        .value());
+        assertFalse(notConfigured.verifyPolicyDigest(policy, policy.policyDigest()));
+        assertEquals(1L, service.getPolicy(TENANT_A, policy.id()).version());
+        assertEquals(201, controller.provisionPolicy(operator, fresh).getStatusCode().value());
+    }
+
+    @Test
+    void degradedLifecycleRequiresOfflineDeterministicCapabilities() {
+        var operator = bearerRequest(operatorTokenA, TENANT_A);
+        var plugin =
+                new PluginManifest(
+                        "requires-network",
+                        "Normal only",
+                        "v1",
+                        List.of(),
+                        List.of(
+                                new CapabilityGrant(
+                                        "read", "document", "read", Set.of("OPERATOR"), false)),
+                        List.of("local://plugin"));
+        var input =
+                new ProvisionRealmRequest(
+                        TENANT_A, "offline-check", "realm", "v1", true, List.of(plugin), null);
+        var created = controller.provisionPolicy(operator, input);
+        assertEquals(201, created.getStatusCode().value());
+        var policy = (AirGappedPolicyRecord) created.getBody().get("policy");
+
+        service.setDegradedMode(TENANT_A, true);
+        var rejected =
+                controller.transitionLifecycle(
+                        operator, policy.id(), new LifecycleHookRequest("ACTIVE", 1L, null, null));
+        assertEquals(400, rejected.getStatusCode().value());
+        assertEquals(1L, service.getPolicy(TENANT_A, policy.id()).version());
+        assertEquals(
+                400,
+                controller
+                        .provisionPolicy(
+                                operator,
+                                new ProvisionRealmRequest(
+                                        TENANT_A,
+                                        "fresh",
+                                        "realm",
+                                        "v1",
+                                        true,
+                                        List.of(plugin),
+                                        null))
+                        .getStatusCode()
+                        .value());
+        assertEquals(
+                200,
+                controller
+                        .transitionLifecycle(
+                                operator,
+                                policy.id(),
+                                new LifecycleHookRequest("REVOKED", 1L, null, null))
+                        .getStatusCode()
+                        .value());
+    }
+
+    @Test
+    void configuredKeyVerifiesPoliciesReadByAnotherJdbcServiceInstance() throws Exception {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:f08-" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        var path = "/db/migration/V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql";
+        try (var connection = db.getConnection();
+                var migration =
+                        new InputStreamReader(
+                                getClass().getResourceAsStream(path), StandardCharsets.UTF_8)) {
+            RunScript.execute(connection, migration);
+        }
+        String fixtureKey = "configured-fixture-key-only-never-use-in-production";
+        var writer =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(db, objectMapper),
+                        objectMapper,
+                        fixtureKey);
+        var request = validProvisionRequest(TENANT_A, "jdbc-key", "v1");
+        var original = writer.provisionPolicy(TENANT_A, "actor", request).policy();
+
+        var independentMapper = new ObjectMapper();
+        var reader =
+                new AirGappedKeycloakService(
+                        new AirGappedKeycloakRepository(db, independentMapper),
+                        independentMapper,
+                        fixtureKey);
+        var replay = reader.provisionPolicy(TENANT_A, "actor", request);
+        assertTrue(replay.replayed());
+        assertEquals(original.id(), replay.policy().id());
+        assertTrue(reader.verifyPolicyDigest(replay.policy(), original.policyDigest()));
+        assertTrue(reader.verifyAuditChain(replay.policy()));
+        assertTrue(reader.findPolicyOptional(TENANT_B, original.id()).isEmpty());
     }
 
     private static MockHttpServletRequest bearerRequest(String token, String tenantHeader) {

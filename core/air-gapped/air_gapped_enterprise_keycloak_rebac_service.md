@@ -2,7 +2,9 @@
 
 ## Overview
 
-Feature `R43-F08` provides a fail-closed, air-gapped Keycloak realm and ReBAC capability-based sandboxed isolate scheduler for Stirling-PDF Core. Policies are versioned through `v1` and `v2` ABI lenses, validated as acyclic plugin dependency graphs, cryptographically sealed with `HmacSHA256` digests and `SHA-256` audit hash chains, and persisted through JDBC without `jakarta.persistence` dependencies.
+Feature `R43-F08` is a policy management prototype. It stores plugin capability manifests and tenant-scoped audit history; it does not configure a Keycloak realm, start a sandbox, or authorize a PDF operation against a live relationship provider. An `ACTIVE` policy state is a local lifecycle state, not runtime attestation.
+
+Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` across service instances through the deployment's secret manager. A missing key returns `503 POLICY_KEY_UNAVAILABLE` for provisioning and activation instead of generating a process-local key. Existing unsigned-by-current-key policies must not be treated as verified merely because their state can be read. Degraded activation accepts only manifest capabilities explicitly marked offline-deterministic, with explicit roles and local endpoint schemes. These checks validate declarations; they do not prove offline execution.
 
 ## 4-Layer Architecture
 
@@ -11,7 +13,7 @@ Feature `R43-F08` provides a fail-closed, air-gapped Keycloak realm and ReBAC ca
    - `AirGappedKeycloakRepository` uses `ObjectProvider<DataSource>` with automatic DDL initialization on first connection and a thread-safe in-memory mirror when no `DataSource` bean is active in unit tests.
 2. **Layer 2 (Domain Models & Service)**:
    - `AirGappedKeycloakModels` defines immutable Java records for manifests, capability grants, policy state, audit transitions, and tenant usage snapshots.
-   - `AirGappedKeycloakService` enforces Kahn topological DAG validation (rejecting cycles and unknown dependencies with HTTP `400`), blocks outbound network egress URLs in air-gapped mode (allowing only `local://`, `unix://`, `isolate://`, `inproc://`, `mem://`), computes `HmacSHA256` policy digests and `SHA-256` audit hash chains verified with constant-time `MessageDigest.isEqual`, and isolates per-tenant degraded-mode offline ReBAC evaluation via `ConcurrentHashMap.newKeySet()`.
+   - `AirGappedKeycloakService` enforces Kahn topological DAG validation (rejecting cycles and unknown dependencies with HTTP `400`), rejects outbound URL schemes in manifests in air-gapped mode (allowing only `local://`, `unix://`, `isolate://`, `inproc://`, `mem://`), computes `HmacSHA256` policy digests and `SHA-256` audit hash chains verified with constant-time `MessageDigest.isEqual`, and isolates per-tenant degraded-mode manifest validation via `ConcurrentHashMap.newKeySet()`.
 3. **Layer 3 (Fail-Closed REST & SSE API)**:
    - `AirGappedKeycloakController` is mounted at `/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac`.
    - Every endpoint authenticates exclusively via `PlatformAuthGuard` (`requireWrite`, `requireRead`, `requireAdmin`) and delegates `PlatformAuthException` to `authGuard.toErrorResponse(...)`. Raw identity or role headers (`X-Actor-*`, `X-User-*`, `X-Roles`) are never read or trusted.
@@ -22,10 +24,10 @@ Feature `R43-F08` provides a fail-closed, air-gapped Keycloak realm and ReBAC ca
 
 | Method | Path | Auth Level | Purpose |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/policies` | `requireWrite` | Provision air-gapped realm & capability DAG idempotently (`201` created, `200` replay, `409` divergent payload) |
+| `POST` | `/policies` | `requireWrite` | Record a capability DAG idempotently (`201` created, `200` replay, `409` divergent payload) |
 | `GET` | `/policies/{id}` | `requireRead` | Retrieve tenant-scoped policy and audit-chain verification status |
 | `PATCH` | `/policies/{id}/lifecycle` | `requireWrite` | Transition policy state with optimistic lock `expectedVersion` (`409` on mismatch) |
 | `DELETE` | `/policies/{id}` | `requireWrite` | Cascading delete of policy and audit trail without resurrection |
 | `GET` | `/policies/{id}/stream` | `requireRead` | Stream `text/event-stream` snapshot and audit transitions (`com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1`) |
 | `GET` | `/usage` | `requireRead` | Retrieve immutable per-tenant usage accounting snapshot |
-| `POST` | `/degraded-mode` | `requireAdmin` | Toggle per-tenant deterministic offline ReBAC degraded mode |
+| `POST` | `/degraded-mode` | `requireAdmin` | Toggle per-tenant degraded manifest validation |

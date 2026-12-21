@@ -82,6 +82,13 @@ public class AirGappedKeycloakController {
                     .cacheControl(CacheControl.noStore())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(response);
+        } catch (AirGappedKeycloakService.PolicyKeyUnavailableException ex) {
+            return buildErrorResponse(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "POLICY_KEY_UNAVAILABLE",
+                    ex.getMessage(),
+                    false,
+                    correlationId);
         } catch (PlatformAuthException ex) {
             return authGuard.toErrorResponse(ex, correlationId);
         } catch (PolicyConflictException ex) {
@@ -150,6 +157,13 @@ public class AirGappedKeycloakController {
                     .cacheControl(CacheControl.noStore())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(response);
+        } catch (AirGappedKeycloakService.PolicyKeyUnavailableException ex) {
+            return buildErrorResponse(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "POLICY_KEY_UNAVAILABLE",
+                    ex.getMessage(),
+                    false,
+                    correlationId);
         } catch (PlatformAuthException ex) {
             return authGuard.toErrorResponse(ex, correlationId);
         } catch (PolicyNotFoundException ex) {

@@ -4,7 +4,6 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -55,6 +54,12 @@ public class AirGappedKeycloakService {
     public static final String EVENT_TYPE =
             "com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1";
 
+    static final class PolicyKeyUnavailableException extends RuntimeException {
+        PolicyKeyUnavailableException() {
+            super("Configure the shared air-gapped policy key before provisioning or activation.");
+        }
+    }
+
     public static final Set<String> SUPPORTED_ABI_VERSIONS = Set.of("v1", "v2");
 
     private static final String HMAC_ALGORITHM = "HmacSHA256";
@@ -99,16 +104,17 @@ public class AirGappedKeycloakService {
             Clock clock) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
-        if (hmacKey == null || hmacKey.length < 32) {
+        if (hmacKey != null && hmacKey.length < 32) {
             throw new IllegalArgumentException("HMAC-SHA256 key must be at least 32 bytes");
         }
-        this.hmacKey = hmacKey.clone();
+        this.hmacKey = hmacKey == null ? null : hmacKey.clone();
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     public ProvisionOutcome provisionPolicy(
             String authenticatedTenantId, String actorId, ProvisionRealmRequest request) {
         long startNanos = System.nanoTime();
+        requirePolicyKey();
         Objects.requireNonNull(request, "Provision request must not be null");
 
         String tenantId = requireNonBlank(authenticatedTenantId, "tenantId");
@@ -126,6 +132,10 @@ public class AirGappedKeycloakService {
 
         boolean degraded = degradedTenants.contains(tenantId);
         if (degraded) {
+            if (!request.airGappedMode()) {
+                throw new IllegalArgumentException(
+                        "Degraded policy provisioning requires air-gapped mode");
+            }
             verifyOfflineRebacDeterminism(normalizedPlugins);
         }
 
@@ -261,6 +271,12 @@ public class AirGappedKeycloakService {
                         : normalizeAndValidateAbiVersion(request.abiVersion());
 
         boolean degraded = degradedTenants.contains(authenticatedTenantId);
+        if ("ACTIVE".equals(targetState) || !nextAbiVersion.equals(current.abiVersion())) {
+            requirePolicyKey();
+        }
+        if (degraded && "ACTIVE".equals(targetState)) {
+            verifyOfflineRebacDeterminism(current.plugins());
+        }
         String reason =
                 request.reason() == null || request.reason().isBlank()
                         ? "Lifecycle transition to " + targetState
@@ -378,7 +394,10 @@ public class AirGappedKeycloakService {
     }
 
     public boolean verifyPolicyDigest(AirGappedPolicyRecord record, String candidateDigestHex) {
-        if (record == null || candidateDigestHex == null || candidateDigestHex.isBlank()) {
+        if (hmacKey == null
+                || record == null
+                || candidateDigestHex == null
+                || candidateDigestHex.isBlank()) {
             return false;
         }
         String recomputed =
@@ -589,7 +608,13 @@ public class AirGappedKeycloakService {
 
     private void verifyOfflineRebacDeterminism(List<PluginManifest> plugins) {
         for (PluginManifest plugin : plugins) {
+            validateAirGappedEndpoints(plugin.pluginId(), plugin.configuredEndpoints());
             for (CapabilityGrant grant : plugin.capabilities()) {
+                if (!grant.offlineDeterministic()) {
+                    throw new IllegalArgumentException(
+                            "Capability is not declared offline-deterministic: "
+                                    + grant.capabilityId());
+                }
                 if (grant.allowedRoles().isEmpty()) {
                     throw new IllegalArgumentException(
                             "Degraded offline ReBAC fallback requires explicit allowedRoles on capability "
@@ -738,6 +763,12 @@ public class AirGappedKeycloakService {
         return usageByTenant.computeIfAbsent(tenantId, k -> new TenantCounters());
     }
 
+    private void requirePolicyKey() {
+        if (hmacKey == null) {
+            throw new PolicyKeyUnavailableException();
+        }
+    }
+
     private static byte[] resolveSecretBytes(String configuredSecret) {
         if (configuredSecret != null && !configuredSecret.isBlank()) {
             try {
@@ -747,9 +778,7 @@ public class AirGappedKeycloakService {
                 throw new IllegalStateException("SHA-256 unavailable", ex);
             }
         }
-        byte[] ephemeral = new byte[32];
-        new SecureRandom().nextBytes(ephemeral);
-        return ephemeral;
+        return null;
     }
 
     public Optional<AirGappedPolicyRecord> findPolicyOptional(String tenantId, String policyId) {
