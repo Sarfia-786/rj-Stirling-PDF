@@ -90,6 +90,42 @@ class HighThroughputArtifactJdbcTest {
         }
     }
 
+    @Test
+    void migratedSchemaWorksWithRuntimeRoleWithoutCreatePrivileges() throws Exception {
+        JdbcDataSource owner = dataSource(true);
+        try (var keeper = owner.getConnection();
+                var statement = keeper.createStatement()) {
+            migrate(keeper);
+            statement.execute("CREATE USER F01_RUNTIME PASSWORD 'fixture'");
+            statement.execute(
+                    "GRANT SELECT, INSERT, UPDATE, DELETE ON "
+                            + "rj_stirling_pdf_core_f01_state_f01, "
+                            + "rj_stirling_pdf_core_f01_audit_f01, "
+                            + "rj_stirling_pdf_core_f01_artifact_f01 TO F01_RUNTIME");
+            JdbcDataSource runtime = new JdbcDataSource();
+            runtime.setURL(owner.getURL());
+            runtime.setUser("F01_RUNTIME");
+            runtime.setPassword("fixture");
+
+            try (var restricted = runtime.getConnection();
+                    var restrictedStatement = restricted.createStatement()) {
+                assertThrows(
+                        java.sql.SQLException.class,
+                        () -> restrictedStatement.execute("CREATE TABLE forbidden_probe (id INT)"));
+            }
+            var writer = repository(runtime);
+            var record =
+                    service(writer).executePipeline("tenant-a", "limited-role", rotationRequest());
+            var reader = repository(runtime);
+            assertTrue(reader.findArtifactBytes("tenant-b", record.id()).isEmpty());
+            try (var output =
+                    Loader.loadPDF(
+                            reader.findArtifactBytes("tenant-a", record.id()).orElseThrow())) {
+                assertEquals(90, output.getPage(0).getRotation());
+            }
+        }
+    }
+
     private static JdbcDataSource dataSource(boolean postgresMode) {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL(

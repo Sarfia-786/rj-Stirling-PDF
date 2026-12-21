@@ -26,7 +26,9 @@ For a single operation, put these settings in `options`. For a DAG, put them in 
 
 Apply the F01 job, artifact and all queue migrations through `V43_01_5` before enabling
 `stirling.r43.f01.async-enabled=true` on a configured JDBC instance. The synchronous
-routes remain available.
+routes remain available. Apply the SQL as a migration role before starting the worker.
+The runtime role needs read/write access to the F01 tables, not schema creation
+privileges, when the schema has already been applied.
 
 - `POST /async-jobs` with write authorization, an `Idempotency-Key` and explicit
   `pdfBase64` returns 202 and a `Location`. Poll that resource, or request

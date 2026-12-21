@@ -205,6 +205,24 @@ public class HighThroughputRepository {
         }
         try (Connection conn = dataSource.getConnection();
                 Statement st = conn.createStatement()) {
+            try {
+                st.execute(
+                        """
+                        SELECT job.id, audit.id, artifact.record_id
+                          FROM rj_stirling_pdf_core_f01_state_f01 job
+                          CROSS JOIN rj_stirling_pdf_core_f01_audit_f01 audit
+                          CROSS JOIN rj_stirling_pdf_core_f01_artifact_f01 artifact
+                         WHERE 1 = 0
+                        """);
+                schemaInitialized = true;
+                return;
+            } catch (SQLException missingTable) {
+                // Preserve bootstrap for unmigrated local databases, not for permission errors.
+                String state = missingTable.getSQLState();
+                if (!"42P01".equals(state) && !"42S02".equals(state) && !"42S04".equals(state)) {
+                    throw missingTable;
+                }
+            }
             st.execute(
                     """
                     CREATE TABLE IF NOT EXISTS rj_stirling_pdf_core_f01_state_f01 (
