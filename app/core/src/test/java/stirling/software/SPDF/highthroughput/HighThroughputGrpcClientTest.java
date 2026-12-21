@@ -11,7 +11,11 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -31,8 +35,11 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.util.io.pem.PemObject;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 
 import com.google.protobuf.ByteString;
 
@@ -43,10 +50,13 @@ import io.grpc.TlsServerCredentials;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
 
+import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelineRequest;
 import stirling.software.SPDF.highthroughput.sidecar.v1.ExecutePdfRequest;
 import stirling.software.SPDF.highthroughput.sidecar.v1.ExecutePdfResponse;
 import stirling.software.SPDF.highthroughput.sidecar.v1.PdfOpsSidecarGrpc;
 import stirling.software.SPDF.highthroughput.sidecar.v1.PdfStep;
+
+import tools.jackson.databind.ObjectMapper;
 
 class HighThroughputGrpcClientTest {
     @TempDir Path directory;
@@ -76,6 +86,16 @@ class HighThroughputGrpcClientTest {
                                             ExecutePdfRequest request,
                                             StreamObserver<ExecutePdfResponse> response) {
                                         observed.set(request);
+                                        if (request.getIdempotencyKey().endsWith("busy")) {
+                                            response.onError(
+                                                    Status.RESOURCE_EXHAUSTED.asRuntimeException());
+                                            return;
+                                        }
+                                        if (request.getIdempotencyKey().equals("forbidden")) {
+                                            response.onError(
+                                                    Status.PERMISSION_DENIED.asRuntimeException());
+                                            return;
+                                        }
                                         if (Context.current().getDeadline() == null) {
                                             response.onError(
                                                     Status.INVALID_ARGUMENT.asRuntimeException());
@@ -141,6 +161,7 @@ class HighThroughputGrpcClientTest {
             assertThrows(StatusRuntimeException.class, () -> untrustedClient.execute(request));
             assertThrows(StatusRuntimeException.class, () -> untrustedServer.execute(request));
             assertNull(observed.get());
+            checkConfiguredPipeline(server.getPort(), ca, clientIdentity, observed);
 
             assertThrows(
                     IllegalStateException.class,
@@ -156,6 +177,87 @@ class HighThroughputGrpcClientTest {
         } finally {
             server.shutdownNow();
             assertTrue(server.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void checkConfiguredPipeline(
+            int port, Identity ca, Identity identity, AtomicReference<ExecutePdfRequest> observed)
+            throws Exception {
+        try (var defaults =
+                new AnnotationConfigApplicationContext(HighThroughputGrpcConfiguration.class)) {
+            assertTrue(defaults.getBeansOfType(HighThroughputGrpcClient.class).isEmpty());
+        }
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment()
+                    .getPropertySources()
+                    .addFirst(
+                            new MapPropertySource(
+                                    "test",
+                                    Map.of(
+                                            "stirling.r43.f01.grpc.enabled",
+                                            "true",
+                                            "stirling.r43.f01.grpc.host",
+                                            "127.0.0.1",
+                                            "stirling.r43.f01.grpc.port",
+                                            Integer.toString(port),
+                                            "stirling.r43.f01.grpc.ca-file",
+                                            ca.certFile().toString(),
+                                            "stirling.r43.f01.grpc.client-cert-file",
+                                            identity.certFile().toString(),
+                                            "stirling.r43.f01.grpc.client-key-file",
+                                            identity.keyFile().toString())));
+            context.register(HighThroughputGrpcConfiguration.class);
+            context.refresh();
+            var mapper = new ObjectMapper();
+            var dataSource = new JdbcDataSource();
+            dataSource.setURL("jdbc:h2:mem:grpc-fixture;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+            var pipeline =
+                    new HighThroughputSidecarService(
+                            new HighThroughputRepository(dataSource, mapper),
+                            mapper,
+                            new byte[32],
+                            context.getBean(HighThroughputGrpcClient.class));
+            var job =
+                    new ExecutePipelineRequest(
+                            "rotate-pages",
+                            null,
+                            Base64.getEncoder().encodeToString(inputPdf().toByteArray()),
+                            Map.of("angle", 90));
+            var progress = new ArrayList<Integer>();
+            var remote =
+                    pipeline.executeQueuedPipeline(
+                            "tenant", "remote", job, (completed, total) -> progress.add(completed));
+            assertEquals(List.of(0, 1), progress);
+            assertEquals("GRPC_SIDECAR_PRIMARY", remote.resultSummary().get("mode"));
+            assertEquals("tenant", observed.get().getTenantId());
+            assertEquals(
+                    90,
+                    mapper.readTree(observed.get().getSteps(0).getParametersJson().toByteArray())
+                            .get("angle")
+                            .asInt());
+            try (var pdf =
+                    Loader.loadPDF(pipeline.getJobArtifact("tenant", remote.id()).orElseThrow())) {
+                assertEquals(90, pdf.getPage(0).getRotation());
+            }
+            observed.set(null);
+            assertEquals(
+                    remote.id(),
+                    pipeline.executeQueuedPipeline(
+                                    "tenant", "remote", job, (completed, total) -> {})
+                            .id());
+            assertNull(observed.get());
+            var fallback = pipeline.executePipeline("tenant", "busy", job);
+            assertEquals("SES2_OFFLINE_FALLBACK", fallback.resultSummary().get("mode"));
+            assertTrue(fallback.degradedFallbackUsed());
+            try (var pdf =
+                    Loader.loadPDF(
+                            pipeline.getJobArtifact("tenant", fallback.id()).orElseThrow())) {
+                assertEquals(90, pdf.getPage(0).getRotation());
+            }
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> pipeline.executePipeline("tenant", "forbidden", job));
+            assertEquals(2, pipeline.getUsage("tenant").totalJobsExecuted());
         }
     }
 

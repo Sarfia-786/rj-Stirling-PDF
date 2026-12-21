@@ -32,9 +32,15 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import com.google.protobuf.ByteString;
+
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 
 import stirling.software.SPDF.highthroughput.HighThroughputModels.AuditTransition;
 import stirling.software.SPDF.highthroughput.HighThroughputModels.CheckpointUpdateRequest;
@@ -43,6 +49,9 @@ import stirling.software.SPDF.highthroughput.HighThroughputModels.ExecutePipelin
 import stirling.software.SPDF.highthroughput.HighThroughputModels.OpDefinition;
 import stirling.software.SPDF.highthroughput.HighThroughputModels.SidecarJobRecord;
 import stirling.software.SPDF.highthroughput.HighThroughputModels.TenantUsageSnapshot;
+
+import stirling.software.SPDF.highthroughput.sidecar.v1.ExecutePdfRequest;
+import stirling.software.SPDF.highthroughput.sidecar.v1.PdfStep;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -67,6 +76,7 @@ public class HighThroughputSidecarService {
     private final HighThroughputRepository repository;
     private final ObjectMapper objectMapper;
     private final byte[] hmacKey;
+    private final HighThroughputGrpcClient sidecar;
     private final Map<String, OpDefinition> catalog;
     private final Set<String> degradedTenants = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, UsageCounters> usageByTenant =
@@ -83,12 +93,22 @@ public class HighThroughputSidecarService {
     public HighThroughputSidecarService(
             HighThroughputRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.r43.f01.hmac-secret:}") String configuredSecret) {
-        this(repository, objectMapper, deriveKey(configuredSecret));
+            @Value("${stirling.r43.f01.hmac-secret:}") String configuredSecret,
+            ObjectProvider<HighThroughputGrpcClient> sidecar) {
+        this(repository, objectMapper, deriveKey(configuredSecret), sidecar.getIfAvailable());
     }
 
     public HighThroughputSidecarService(
             HighThroughputRepository repository, ObjectMapper objectMapper, byte[] hmacKey) {
+        this(repository, objectMapper, hmacKey, null);
+    }
+
+    HighThroughputSidecarService(
+            HighThroughputRepository repository,
+            ObjectMapper objectMapper,
+            byte[] hmacKey,
+            HighThroughputGrpcClient sidecar) {
+        this.sidecar = sidecar;
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         if (hmacKey == null || hmacKey.length < 32) {
@@ -176,12 +196,40 @@ public class HighThroughputSidecarService {
         summary.put("catalogSize", catalog.size());
         summary.put("nodeCount", topoOrder.size());
         summary.put("executionOrder", topoOrder);
-        summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "PDFBOX_LOCAL");
-
-        if (degraded) {
-            summary.put("fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
+        byte[] outputBytes = null;
+        if (!degraded
+                && sidecar != null
+                && request.pdfBase64() != null
+                && !request.pdfBase64().isBlank()
+                && nodes.stream()
+                        .allMatch(
+                                n ->
+                                        n.opId().equals("rotate-pages")
+                                                || n.opId().equals("strip-metadata"))) {
+            try {
+                outputBytes =
+                        executeSidecar(
+                                tenantId, idempotencyKey, inputPdfBytes, nodes, topoOrder, summary);
+                progress.update(topoOrder.size(), topoOrder.size());
+                summary.put("mode", "GRPC_SIDECAR_PRIMARY");
+            } catch (StatusRuntimeException error) {
+                var code = error.getStatus().getCode();
+                if (code != Status.Code.DEADLINE_EXCEEDED
+                        && code != Status.Code.RESOURCE_EXHAUSTED) {
+                    throw new IllegalStateException("PDF sidecar rejected the request: " + code);
+                }
+                degraded = true;
+                summary.put("fallbackReason", "PDF sidecar was busy or exceeded its deadline");
+            }
         }
-        byte[] outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary, progress);
+        if (outputBytes == null) {
+            summary.put("mode", degraded ? "SES2_OFFLINE_FALLBACK" : "PDFBOX_LOCAL");
+            if (degraded) {
+                summary.putIfAbsent(
+                        "fallbackReason", "Per-tenant SES-2 deterministic offline fallback active");
+            }
+            outputBytes = executePdfOps(inputPdfBytes, nodes, topoOrder, summary, progress);
+        }
 
         String outputSha256 = sha256Hex(outputBytes);
         String outputHmac = hmacSha256Hex(tenantId + "|" + outputSha256);
@@ -255,6 +303,44 @@ public class HighThroughputSidecarService {
             counters.bytes.addAndGet(inputPdfBytes.length + outputBytes.length);
         }
         return saved;
+    }
+
+    private byte[] executeSidecar(
+            String tenantId,
+            String key,
+            byte[] input,
+            List<DagNode> nodes,
+            List<String> order,
+            Map<String, Object> summary) {
+        Map<String, DagNode> byId = new LinkedHashMap<>();
+        nodes.forEach(node -> byId.put(node.nodeId(), node));
+        var request =
+                ExecutePdfRequest.newBuilder()
+                        .setTenantId(tenantId)
+                        .setIdempotencyKey(key)
+                        .setPdf(ByteString.copyFrom(input));
+        for (String id : order) {
+            DagNode node = byId.get(id);
+            byte[] params =
+                    objectMapper.writeValueAsBytes(
+                            node.params() == null ? Map.of() : node.params());
+            request.addSteps(
+                    PdfStep.newBuilder()
+                            .setId(id)
+                            .setOperation(node.opId())
+                            .setParametersJson(ByteString.copyFrom(params)));
+        }
+        byte[] bytes = sidecar.execute(request.build()).toByteArray();
+        try (var pdf = Loader.loadPDF(bytes)) {
+            if (pdf.getNumberOfPages() == 0) {
+                throw new IllegalStateException("PDF sidecar returned a document without pages");
+            }
+            summary.put("pageCount", pdf.getNumberOfPages());
+            summary.put("executedOps", order.stream().map(id -> byId.get(id).opId()).toList());
+        } catch (IOException error) {
+            throw new IllegalStateException("PDF sidecar returned an unreadable document");
+        }
+        return bytes;
     }
 
     String submissionFingerprint(ExecutePipelineRequest request) {

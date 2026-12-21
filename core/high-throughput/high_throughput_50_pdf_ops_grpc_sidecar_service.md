@@ -10,7 +10,7 @@
 The catalog reserves contracts for 54 operations. Only `rotate-pages`, `strip-metadata`,
 `remove-pages` and `crop-pages` are implemented by this PDFBox worker. The catalog marks
 only these four with `supportsOfflineFallback`. A reserved gRPC method name is not a
-live service. The normal result reports `PDFBOX_LOCAL`, not a gRPC-backed execution.
+live service. Results report `PDFBOX_LOCAL` when executed through the local worker.
 
 - `remove-pages`: pass `{"pageNumbers": [2, 4]}`; indexes are distinct, one-based,
   and refer to the document entering that step. At least one page must remain.
@@ -47,7 +47,17 @@ uses a 30-second deadline, disables automatic retries and rejects oversized or
 invalid PDF envelopes. Its fixture tests a real loopback mTLS connection and
 rejects both an untrusted server and an untrusted client.
 
-The HTTP and async workers still use PDFBox locally. The Java gRPC adapter is not
-yet connected to either worker and no sidecar service is enabled. The unary wire
-contract does not cover large-file streaming. Staging validation and production
-throughput have not been measured.
+PDFBox remains the default. To opt in, configure `stirling.r43.f01.grpc.enabled=true`
+and the `host`, `port`, `ca-file`, `client-cert-file`, and `client-key-file`
+properties under `stirling.r43.f01.grpc`. Use a trusted internal provider only:
+it receives PDF bytes and the authorized tenant ID. With this flag, both HTTP and
+queued jobs may use gRPC for plans consisting entirely of rotation or metadata
+stripping, and only with an explicit input PDF. A tenant in degraded mode stays local.
+
+Provider overload or deadline exhaustion falls back to PDFBox. A trust, permission,
+or invalid-response error is not silently replaced with a successful job. The
+service validates the returned PDF before recording completion. The RPC reports
+the confirmed step count at completion; it does not stream intermediate steps.
+
+There is no bundled production provider or large-file streaming yet. Staging and
+production throughput have not been measured.
