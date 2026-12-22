@@ -1,0 +1,63 @@
+feature_id: R43-F03
+name: visual_drag_and_drop_pipeline_builder
+version: 1.0.0
+base_path: /api/v2/rj_stirling_pdf/visual-drag-and-drop-pipeline-builder
+event_type: com.signet.r43.visual_drag_and_drop_pipeline_builder.v1
+persistence:
+  flavor: jdbc_core_compatible
+  state_table: rj_stirling_pdf_core_f03_state_f03
+  audit_table: rj_stirling_pdf_core_f03_audit_f03
+  migration: V43_03__create_rj_stirling_pdf_core_f03_state_f03.sql
+security:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  fail_closed: true
+  trusted_credentials:
+    - Authorization Bearer (HMAC-SHA256)
+    - X-API-Key (SHA-256 registered)
+    - stirling_session signed cookie
+  disallowed_headers:
+    - X-Actor-Id
+    - X-User-Id
+    - X-Roles
+  tenant_isolation: strict_per_tenant
+degraded_mode:
+  scope: per_tenant
+  target_latency_ms: 45
+  fallback_strategy: deterministic_compact_order_snapshot
+endpoints:
+  - method: POST
+    path: /pipelines
+    auth: requireWrite
+    idempotency_header: Idempotency-Key
+    responses: [200, 201, 400, 401, 403, 409]
+  - method: GET
+    path: /pipelines/{id}
+    auth: requireRead
+    responses: [200, 401, 403, 404]
+  - method: PATCH
+    path: /pipelines/{id}/deltas
+    auth: requireWrite
+    optimistic_lock: expectedVersion
+    responses: [200, 400, 401, 403, 404, 409]
+  - method: POST
+    path: /pipelines/{id}/compact
+    auth: requireWrite
+    responses: [200, 400, 401, 403, 404, 409]
+  - method: DELETE
+    path: /pipelines/{id}
+    auth: requireWrite
+    cascade: true
+    responses: [204, 401, 403, 404]
+  - method: GET
+    path: /pipelines/{id}/stream
+    auth: requireRead
+    produces: text/event-stream
+    responses: [200, 401, 403, 404]
+  - method: GET
+    path: /usage
+    auth: requireRead
+    responses: [200, 401, 403]
+  - method: POST
+    path: /degraded-mode
+    auth: requireAdmin
+    responses: [200, 400, 401, 403]
