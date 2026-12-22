@@ -1,19 +1,5 @@
 package stirling.software.SPDF.airgapped;
 
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Repository;
-
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyConflictException;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
-
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
-
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -31,6 +17,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 import javax.sql.DataSource;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Repository;
+
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyConflictException;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * JDBC-backed repository for air-gapped Keycloak/ReBAC policy state and audit chains. Uses a

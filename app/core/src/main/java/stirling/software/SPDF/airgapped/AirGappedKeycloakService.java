@@ -1,22 +1,5 @@
 package stirling.software.SPDF.airgapped;
 
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Service;
-
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedTenantUsage;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.CapabilityGrant;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.LifecycleHookRequest;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionRealmRequest;
-
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
-
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -42,6 +25,23 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedTenantUsage;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.CapabilityGrant;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.LifecycleHookRequest;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PluginManifest;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.PolicyNotFoundException;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionOutcome;
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionRealmRequest;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Domain service for Air-Gapped Enterprise Keycloak/ReBAC capability isolation, versioned ABI

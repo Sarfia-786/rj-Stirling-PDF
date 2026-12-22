@@ -1,6 +1,14 @@
 package stirling.software.SPDF.airgapped;
 
-import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.interfaces.RSAPublicKey;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.converter.RsaKeyConverters;
@@ -13,19 +21,11 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Component;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import stirling.software.SPDF.platform.auth.PlatformAuthException;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
 import stirling.software.SPDF.platform.auth.PlatformAuthPrincipal;
-
-import java.io.IOException;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.interfaces.RSAPublicKey;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /** Optional feature-scoped authentication. The tenant is bound to one configured issuer. */
 @Component

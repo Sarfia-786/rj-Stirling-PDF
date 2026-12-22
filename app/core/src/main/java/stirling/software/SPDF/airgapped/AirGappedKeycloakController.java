@@ -1,6 +1,12 @@
 package stirling.software.SPDF.airgapped;
 
-import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
@@ -17,6 +23,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedAuditTransition;
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedPolicyRecord;
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.AirGappedTenantUsage;
@@ -29,14 +37,6 @@ import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.ProvisionRealmRe
 import stirling.software.SPDF.platform.auth.PlatformAuthException;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
 import stirling.software.SPDF.platform.auth.PlatformAuthPrincipal;
-
-import java.io.IOException;
-import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.UUID;
 
 /**
  * Fail-closed REST and SSE controller for Air-Gapped Enterprise Keycloak/ReBAC policy provisioning,

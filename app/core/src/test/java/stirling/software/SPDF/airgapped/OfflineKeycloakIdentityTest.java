@@ -3,25 +3,6 @@ package stirling.software.SPDF.airgapped;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-
-import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.DegradedModeRequest;
-import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
-import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
-
-import tools.jackson.databind.ObjectMapper;
-
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -32,6 +13,25 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+
+import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.DegradedModeRequest;
+import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
+import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
+
+import tools.jackson.databind.ObjectMapper;
 
 class OfflineKeycloakIdentityTest {
     private static final String ISSUER = "https://identity.example.invalid/realms/policy";
