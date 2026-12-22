@@ -1,0 +1,13 @@
+featureId: R43-F02
+owner: OWN-02
+contracts:
+  - contracts.pdf.ops.http.v1
+  - contracts.ocr.job.v1
+eventType: com.signet.r43.r34_neural_ocr_permanent_pii_redaction.v1
+httpBasePath: /api/v2/rj_stirling_pdf/r34-neural-ocr-permanent-pii-redaction
+table: rj_stirling_pdf_core_f02_state_f02
+auditTable: rj_stirling_pdf_core_f02_audit_f02
+authGuard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+slo:
+  p95TurnaroundMs: 650
+  cacheHitDeterminismPct: 99.5
