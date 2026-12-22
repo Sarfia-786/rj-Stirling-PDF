@@ -20,6 +20,11 @@ dependencies {
 
     implementation project(':common')
     implementation "org.springframework.security:spring-security-oauth2-jose:$springSecuritySamlVersion"
+    // Integrate only in variants which already provide a Spring Security servlet chain.
+    ['config', 'web', 'oauth2-resource-server'].each { moduleName ->
+        compileOnly "org.springframework.security:spring-security-${moduleName}:$springSecuritySamlVersion"
+        testImplementation "org.springframework.security:spring-security-${moduleName}:$springSecuritySamlVersion"
+    }
     implementation 'org.springframework.boot:spring-boot-starter-jetty'
     implementation 'org.eclipse.jetty.compression:jetty-compression-server'
     implementation 'org.eclipse.jetty.http2:jetty-http2-server'

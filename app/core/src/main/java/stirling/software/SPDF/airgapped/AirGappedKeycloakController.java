@@ -43,8 +43,10 @@ import stirling.software.SPDF.platform.auth.PlatformAuthPrincipal;
  * lifecycle transitions, audit streaming, usage accounting, and per-tenant degraded-mode control.
  */
 @RestController
-@RequestMapping("/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac")
+@RequestMapping(AirGappedKeycloakController.API_BASE)
 public class AirGappedKeycloakController {
+
+    static final String API_BASE = "/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac";
 
     private static final String RUNTIME_STATUS = "MANIFEST_ONLY";
 

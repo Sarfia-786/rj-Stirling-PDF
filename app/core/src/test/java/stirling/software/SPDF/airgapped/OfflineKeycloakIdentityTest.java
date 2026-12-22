@@ -17,15 +17,28 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.annotation.Order;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+
+import jakarta.servlet.Filter;
 
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.DegradedModeRequest;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
@@ -42,6 +55,7 @@ class OfflineKeycloakIdentityTest {
     private KeyPair key;
     private Path publicKeyFile;
     private AirGappedKeycloakController controller;
+    private OfflineKeycloakIdentity identity;
 
     @BeforeEach
     void setup() throws Exception {
@@ -53,7 +67,7 @@ class OfflineKeycloakIdentityTest {
                                 + Base64.getMimeEncoder(64, new byte[] {'\n'})
                                         .encodeToString(key.getPublic().getEncoded())
                                 + "\n-----END PUBLIC KEY-----\n");
-        var identity =
+        identity =
                 new OfflineKeycloakIdentity(true, ISSUER, CLIENT, TENANT, publicKeyFile.toString());
         var mapper = new ObjectMapper();
         var guard =
@@ -253,6 +267,135 @@ class OfflineKeycloakIdentityTest {
                         .andReturn()
                         .getResponse()
                         .getStatus());
+    }
+
+    @Test
+    void featureChainRequiresKeycloakWithoutChangingUnrelatedPaths() throws Exception {
+        Instant future = Instant.now().plusSeconds(300);
+        String viewer =
+                "Bearer "
+                        + token(
+                                key,
+                                ISSUER,
+                                CLIENT,
+                                CLIENT,
+                                "stirling-policy-viewer",
+                                "Bearer",
+                                future);
+        String admin =
+                "Bearer "
+                        + token(
+                                key,
+                                ISSUER,
+                                CLIENT,
+                                CLIENT,
+                                "stirling-policy-admin",
+                                "Bearer",
+                                future);
+        String wrongIssuer =
+                "Bearer "
+                        + token(
+                                key,
+                                "https://other.example.invalid",
+                                CLIENT,
+                                CLIENT,
+                                "stirling-policy-admin",
+                                "Bearer",
+                                future);
+        try (var context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(
+                    context, "stirling.airgapped.keycloak.enabled=true");
+            context.register(ChainTestConfiguration.class);
+            context.addBeanFactoryPostProcessor(
+                    factory -> {
+                        factory.registerSingleton("offlineKeycloakIdentity", identity);
+                        factory.registerSingleton("airGappedKeycloakController", controller);
+                    });
+            context.refresh();
+            var mvc =
+                    MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean("springSecurityFilterChain", Filter.class))
+                            .build();
+            String base = AirGappedKeycloakController.API_BASE;
+            assertEquals(
+                    200,
+                    mvc.perform(
+                                    MockMvcRequestBuilders.get(base + "/usage")
+                                            .header("Authorization", viewer))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus());
+            assertEquals(
+                    401,
+                    mvc.perform(MockMvcRequestBuilders.get(base + "/usage"))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus());
+            assertEquals(
+                    401,
+                    mvc.perform(
+                                    MockMvcRequestBuilders.get(base + "/usage")
+                                            .header("Authorization", wrongIssuer))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus());
+            assertEquals(
+                    403,
+                    mvc.perform(
+                                    MockMvcRequestBuilders.get(base + "/usage")
+                                            .header("Authorization", viewer)
+                                            .header("X-Tenant-Id", "other-tenant"))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus());
+
+            for (var credential : Map.of(viewer, 403, admin, 200).entrySet()) {
+                assertEquals(
+                        credential.getValue(),
+                        mvc.perform(
+                                        MockMvcRequestBuilders.post(base + "/degraded-mode")
+                                                .header("Authorization", credential.getKey())
+                                                .contentType("application/json")
+                                                .content(
+                                                        """
+                                        {"tenantId":"tenant-a","enabled":true}
+                                        """))
+                                .andReturn()
+                                .getResponse()
+                                .getStatus());
+            }
+            assertEquals(
+                    403,
+                    mvc.perform(
+                                    MockMvcRequestBuilders.get(base + "-unrelated/usage")
+                                            .header("Authorization", admin))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus());
+        }
+    }
+
+    @Test
+    void featureChainIsNotRegisteredWhenDisabled() {
+        try (var context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.register(ChainTestConfiguration.class);
+            context.refresh();
+            assertEquals(false, context.containsBean("offlineKeycloakPolicyChain"));
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    @EnableWebSecurity
+    @Import(OfflineKeycloakSecurityConfiguration.class)
+    static class ChainTestConfiguration {
+        @Bean
+        @Order(1)
+        SecurityFilterChain denyOtherRoutes(HttpSecurity http) throws Exception {
+            return http.authorizeHttpRequests(routes -> routes.anyRequest().denyAll()).build();
+        }
     }
 
     private static MockHttpServletRequest request(String token) {

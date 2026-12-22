@@ -96,6 +96,13 @@ public class OfflineKeycloakIdentity {
                                                         null))));
     }
 
+    NimbusJwtDecoder decoder() {
+        if (decoder == null) {
+            throw new IllegalStateException("Offline Keycloak identity is not enabled");
+        }
+        return decoder;
+    }
+
     boolean enabled() {
         return decoder != null;
     }
