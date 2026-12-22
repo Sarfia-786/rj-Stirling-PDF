@@ -53,6 +53,7 @@ public class PlatformTokenCodec {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final DataSource dataSource;
+    private final PlatformSessionRevocations revocations;
     private final ConcurrentHashMap<String, ApiKeyRecord> apiKeysBySha256 =
             new ConcurrentHashMap<>();
 
@@ -70,7 +71,23 @@ public class PlatformTokenCodec {
             @Value("${stirling.platform.auth.hmac-secret:${STIRLING_PLATFORM_HMAC_SECRET:}}")
                     String configuredSecret,
             ObjectMapper objectMapper,
-            @Autowired(required = false) DataSource dataSource) {
+            Optional<DataSource> source,
+            @Value("${stirling.platform.auth.require-persistent:false}")
+                    boolean requirePersistent) {
+        this(configuredSecret, objectMapper, source.orElse(null));
+        if (requirePersistent
+                && (dataSource == null || configuredSecret == null || configuredSecret.isBlank())) {
+            throw new IllegalStateException(
+                    "Persistent platform authentication requires a DataSource and a shared HMAC"
+                            + " secret");
+        }
+        if (dataSource != null) {
+            PlatformSessionRevocations.initialize(dataSource);
+        }
+    }
+
+    public PlatformTokenCodec(
+            String configuredSecret, ObjectMapper objectMapper, DataSource dataSource) {
         this(resolveSecretBytes(configuredSecret), objectMapper, Clock.systemUTC(), dataSource);
     }
 
@@ -91,6 +108,7 @@ public class PlatformTokenCodec {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.dataSource = dataSource;
+        this.revocations = new PlatformSessionRevocations(dataSource);
     }
 
     public String issueBearerToken(
@@ -134,6 +152,10 @@ public class PlatformTokenCodec {
         if (normalizedKey.length() < 16) {
             throw new IllegalArgumentException("API key must be at least 16 characters");
         }
+        requireIdentity(tenantId, principalId);
+        if (ttl != null && (ttl.isNegative() || ttl.isZero())) {
+            throw new IllegalArgumentException("API key lifetime must be positive");
+        }
         Instant now = clock.instant();
         Instant exp = now.plus(ttl == null ? Duration.ofDays(30) : ttl);
         String keyHash = sha256Hex(normalizedKey);
@@ -143,8 +165,8 @@ public class PlatformTokenCodec {
                 new ApiKeyRecord(keyId, tenantId, principalId, normalizedRoles, now, exp, null);
         if (dataSource != null) {
             insertApiKeyJdbc(keyHash, record);
-        } else {
-            apiKeysBySha256.put(keyHash, record);
+        } else if (apiKeysBySha256.putIfAbsent(keyHash, record) != null) {
+            throw new IllegalStateException("API key already registered");
         }
         return keyId;
     }
@@ -162,8 +184,9 @@ public class PlatformTokenCodec {
         if (existing == null || existing.revokedAt() != null) {
             return false;
         }
-        apiKeysBySha256.put(
+        return apiKeysBySha256.replace(
                 keyHash,
+                existing,
                 new ApiKeyRecord(
                         existing.keyId(),
                         existing.tenantId(),
@@ -172,7 +195,6 @@ public class PlatformTokenCodec {
                         existing.issuedAt(),
                         existing.expiresAt(),
                         now));
-        return true;
     }
 
     public Optional<PlatformAuthPrincipal> verifyBearerToken(
@@ -190,7 +212,10 @@ public class PlatformTokenCodec {
         String tenantId = claims.path("tid").asString("");
         String principalId = claims.path("sub").asString("");
         String tokenId = claims.path("jti").asString("");
-        if (tenantId.isBlank() || principalId.isBlank()) {
+        if (tenantId.isBlank()
+                || principalId.isBlank()
+                || tokenId.isBlank()
+                || revocations.contains(tenantId, tokenId)) {
             return Optional.empty();
         }
         Set<String> roles = new LinkedHashSet<>();
@@ -212,6 +237,29 @@ public class PlatformTokenCodec {
                         Instant.ofEpochSecond(exp),
                         authScheme,
                         correlationId));
+    }
+
+    /** Invalidates a signed session or bearer token for the caller's authenticated tenant. */
+    public boolean revokeBearerToken(String token, String expectedTenantId) {
+        return verifyBearerToken(token, "BEARER", UUID.randomUUID().toString())
+                .filter(p -> p.tenantId().equals(expectedTenantId))
+                .map(
+                        p ->
+                                revocations.revoke(
+                                        p.tenantId(), p.tokenId(), p.expiresAt(), clock.instant()))
+                .orElse(false);
+    }
+
+    private static void requireIdentity(String tenantId, String principalId) {
+        if (tenantId == null
+                || tenantId.isBlank()
+                || tenantId.length() > 128
+                || principalId == null
+                || principalId.isBlank()
+                || principalId.length() > 128) {
+            throw new IllegalArgumentException(
+                    "Tenant and principal IDs must be 1 to 128 nonblank characters");
+        }
     }
 
     public Optional<PlatformAuthPrincipal> verifyApiKey(String rawApiKey, String correlationId) {
@@ -252,9 +300,9 @@ public class PlatformTokenCodec {
 
     private void insertApiKeyJdbc(String keyHash, ApiKeyRecord record) {
         String sql =
-                "INSERT INTO platform_api_keys "
-                        + "(key_id, key_hash, tenant_id, principal_id, roles_json, issued_at, expires_at, revoked_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)";
+                "INSERT INTO platform_api_keys (key_id, key_hash, tenant_id, principal_id,"
+                    + " roles_json, issued_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?,"
+                    + " NULL)";
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, record.keyId());
@@ -272,8 +320,8 @@ public class PlatformTokenCodec {
 
     private ApiKeyRecord findApiKeyJdbc(String keyHash) {
         String sql =
-                "SELECT key_id, tenant_id, principal_id, roles_json, issued_at, expires_at, revoked_at "
-                        + "FROM platform_api_keys WHERE key_hash = ?";
+                "SELECT key_id, tenant_id, principal_id, roles_json, issued_at, expires_at,"
+                        + " revoked_at FROM platform_api_keys WHERE key_hash = ?";
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, keyHash);
@@ -324,6 +372,7 @@ public class PlatformTokenCodec {
 
     private String issueSignedToken(
             String prefix, String tenantId, String principalId, Set<String> roles, Duration ttl) {
+        requireIdentity(tenantId, principalId);
         Instant now = clock.instant();
         Instant exp = now.plus(ttl == null ? Duration.ofHours(1) : ttl);
         Map<String, Object> claims = new LinkedHashMap<>();
