@@ -1,0 +1,37 @@
+feature_id: R43-F07
+name: Zero-Knowledge RAM-Only Processing
+api_base_path: /api/v2/rj_stirling_pdf/zero-knowledge-ram-only-processing
+event_type: com.signet.r43.zero_knowledge_ram_only_processing.v1
+table: rj_stirling_pdf_core_f07_state_f07
+auth:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  fail_closed: true
+  roles:
+    read: [VIEWER, READER, USER, OPERATOR, EDITOR, ADMIN, OWNER]
+    write: [OPERATOR, EDITOR, ADMIN, OWNER]
+    admin: [ADMIN, OWNER]
+algorithms:
+  cipher: AES-256-GCM (ephemeral per-session key + 96-bit IV + AAD tenant binding)
+  memory_hygiene: Explicit Arrays.fill zeroization of plaintext, key, and ciphertext buffers
+  webhook_delivery: CloudEvents 1.0 with idempotency-key deduplication, exponential jitter backoff, and per-target circuit breaker
+endpoints:
+  - method: POST
+    path: /sessions
+    idempotent: true
+  - method: GET
+    path: /sessions
+  - method: GET
+    path: /sessions/{id}
+  - method: PATCH
+    path: /sessions/{id}
+    optimistic_lock: true
+  - method: DELETE
+    path: /sessions/{id}
+    cascade: true
+  - method: GET
+    path: /sessions/{id}/stream
+    content_type: text/event-stream
+  - method: GET
+    path: /usage
+  - method: POST
+    path: /degraded-mode
