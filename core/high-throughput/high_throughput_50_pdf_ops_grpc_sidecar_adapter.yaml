@@ -1,0 +1,13 @@
+featureId: R43-F01
+owner: OWN-02
+contracts:
+  - contracts.pdf.ops.http.v1
+  - contracts.ocr.job.v1
+eventType: com.signet.r43.high_throughput_50_pdf_ops_grpc_sidecar.v1
+httpBasePath: /api/v2/rj_stirling_pdf/high-throughput-50-pdf-ops-grpc-sidecar
+table: rj_stirling_pdf_core_f01_state_f01
+auditTable: rj_stirling_pdf_core_f01_audit_f01
+authGuard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+fallbackPolicy:
+  mode: per-tenant-ses2-offline-fallback
+  slaMs: 500

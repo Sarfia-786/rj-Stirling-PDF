@@ -1,3 +1,7 @@
+plugins {
+    id 'com.google.protobuf' version '0.10.0'
+}
+
 apply plugin: 'org.springframework.boot'
 
 import org.apache.tools.ant.taskdefs.condition.Os
@@ -9,7 +13,32 @@ configurations {
     }
 }
 
+def pdfSidecarGrpcVersion = '1.86.0'
+def pdfSidecarProtobufVersion = '3.25.9'
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${pdfSidecarProtobufVersion}"
+    }
+    plugins {
+        grpc {
+            artifact = "io.grpc:protoc-gen-grpc-java:${pdfSidecarGrpcVersion}"
+        }
+    }
+    generateProtoTasks {
+        all().configureEach { task ->
+            task.plugins {
+                grpc { option '@generated=omit' }
+            }
+        }
+    }
+}
+
 dependencies {
+    implementation "io.grpc:grpc-netty-shaded:${pdfSidecarGrpcVersion}"
+    implementation "io.grpc:grpc-protobuf:${pdfSidecarGrpcVersion}"
+    implementation "io.grpc:grpc-stub:${pdfSidecarGrpcVersion}"
+    implementation "com.google.protobuf:protobuf-java:${pdfSidecarProtobufVersion}"
     if (!gradle.ext.disableAdditional) {
         implementation project(':proprietary')
     }

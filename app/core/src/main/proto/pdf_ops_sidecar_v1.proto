@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package stirling.r43.pdfops.v1;
+
+option java_package = "stirling.software.SPDF.highthroughput.sidecar.v1";
+option java_multiple_files = true;
+
+service PdfOpsSidecar {
+  rpc Execute(ExecutePdfRequest) returns (ExecutePdfResponse);
+}
+
+message ExecutePdfRequest {
+  string tenant_id = 1;
+  string idempotency_key = 2;
+  bytes pdf = 3;
+  repeated PdfStep steps = 4;
+}
+
+message PdfStep {
+  string id = 1;
+  string operation = 2;
+  bytes parameters_json = 3;
+}
+
+message ExecutePdfResponse {
+  bytes pdf = 1;
+}
