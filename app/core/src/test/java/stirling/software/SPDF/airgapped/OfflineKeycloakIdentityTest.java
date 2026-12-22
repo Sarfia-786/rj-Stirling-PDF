@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import stirling.software.SPDF.airgapped.AirGappedKeycloakModels.DegradedModeRequest;
 import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
@@ -170,6 +172,87 @@ class OfflineKeycloakIdentityTest {
                 () ->
                         new OfflineKeycloakIdentity(
                                 true, ISSUER, CLIENT, "", publicKeyFile.toString()));
+    }
+
+    @Test
+    void mvcRoutesApplyOfflineTenantAndAdminChecks() throws Exception {
+        String accessToken;
+        AirGappedKeycloakController endpoint = controller;
+        // Optional live acceptance run. The default regression needs no network or credentials.
+        String fixturePath = System.getProperty("stirling.f08.keycloak.fixture-dir");
+        if (fixturePath == null) {
+            accessToken =
+                    token(
+                            key,
+                            ISSUER,
+                            CLIENT,
+                            CLIENT,
+                            "stirling-policy-admin",
+                            "Bearer",
+                            Instant.now().plusSeconds(300));
+        } else {
+            var fixture = Path.of(fixturePath);
+            accessToken = Files.readString(fixture.resolve("access.token")).trim();
+            String issuer = Files.readString(fixture.resolve("issuer")).trim();
+            var identity =
+                    new OfflineKeycloakIdentity(
+                            true,
+                            issuer,
+                            CLIENT,
+                            TENANT,
+                            fixture.resolve("signing.pem").toString());
+            var mapper = new ObjectMapper();
+            var platform =
+                    new PlatformAuthGuard(
+                            new PlatformTokenCodec("local-fixture-secret-32-bytes-policy", mapper));
+            var service =
+                    new AirGappedKeycloakService(
+                            new AirGappedKeycloakRepository((javax.sql.DataSource) null, mapper),
+                            mapper,
+                            "local-fixture-policy-signing-secret-32-bytes");
+            endpoint = new AirGappedKeycloakController(platform, service, identity);
+        }
+        var mvc = MockMvcBuilders.standaloneSetup(endpoint).build();
+        String base = "/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac";
+        String authorization = "Bearer " + accessToken;
+
+        var allowed =
+                mvc.perform(
+                                MockMvcRequestBuilders.get(base + "/usage")
+                                        .header("Authorization", authorization)
+                                        .header("X-Tenant-Id", TENANT))
+                        .andReturn()
+                        .getResponse();
+        assertEquals(200, allowed.getStatus());
+        var payload = new ObjectMapper().readTree(allowed.getContentAsString());
+        assertEquals("OFFLINE_KEYCLOAK", payload.path("identityMode").asString());
+        assertEquals("MANIFEST_ONLY", payload.path("runtimeStatus").asString());
+
+        assertEquals(
+                200,
+                mvc.perform(
+                                MockMvcRequestBuilders.post(base + "/degraded-mode")
+                                        .header("Authorization", authorization)
+                                        .contentType("application/json")
+                                        .content("{\"tenantId\":\"tenant-a\",\"enabled\":true}"))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
+        assertEquals(
+                403,
+                mvc.perform(
+                                MockMvcRequestBuilders.get(base + "/usage")
+                                        .header("Authorization", authorization)
+                                        .header("X-Tenant-Id", "other-tenant"))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
+        assertEquals(
+                401,
+                mvc.perform(MockMvcRequestBuilders.get(base + "/usage"))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus());
     }
 
     private static MockHttpServletRequest request(String token) {

@@ -42,3 +42,13 @@ This option only authenticates callers of the F08 policy-management API. It does
 - Set `stirling.airgapped.keycloak.enabled=true`, an exact HTTPS realm `issuer`, the expected client `audience`, the server-controlled tenant slug in `tenant`, and a local PEM RSA public-key path in `public-key-file`. All are under the same property prefix. An incomplete enabled configuration fails startup instead of falling back.
 - Configure Keycloak to include the policy audience and the corresponding client roles under `resource_access`. Only `stirling-policy-viewer`, `stirling-policy-operator`, and `stirling-policy-admin` on that client map to access. Tenant routing is the deployment's issuer-to-tenant binding, not a token or request tenant claim.
 - The verifier uses Spring Security's pinned-key JWT decoder. It does not fetch discovery metadata or keys. Use short-lived access tokens and coordinate key replacement and restart; offline verification does not consult live session revocation. Legacy platform credentials and relationship consistency tokens are not accepted in the enabled mode.
+
+### Reproduce the HTTP contract check
+
+`OfflineKeycloakIdentityTest#mvcRoutesApplyOfflineTenantAndAdminChecks` exercises the real controller routes through Spring MVC. Its normal test run uses signed local fixtures. To run the same assertions with a Keycloak-issued token:
+
+1. Use an isolated test realm. Configure a disposable service-account client with a `stirling-policy` audience mapper and grant its service account the `stirling-policy-admin` client role on that audience. Issue a short-lived bearer access token for the service account, using the test instance's trusted TLS certificate.
+2. In a private temporary directory, store the token in `access.token`, the exact realm URL (the issuer) in `issuer`, and the trusted RSA public key exported from that realm in PEM form in `signing.pem`. Do not commit or print the access token. Only a disposable fixture should be used.
+3. Run the single method with `-Dstirling.f08.keycloak.fixture-dir=/path/to/private-fixture` set on the test JVM (for Gradle, `JAVA_TOOL_OPTIONS` can pass it through). Expected statuses are 200 for usage and admin update, 403 for a different tenant, and 401 without a bearer token.
+
+The isolated MVC test does not include the proprietary or SaaS application filter chains. Those chains must be verified before enabling offline identity in an authenticated production deployment; do not exempt broad API paths from authentication to get the smoke check to pass.
