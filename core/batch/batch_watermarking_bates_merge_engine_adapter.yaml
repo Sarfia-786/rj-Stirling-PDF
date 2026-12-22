@@ -1,0 +1,101 @@
+featureId: R43-F05
+serviceName: batch_watermarking_bates_merge_engine
+version: 1.0.0
+eventType: com.signet.r43.batch_watermarking_bates_merge_engine.v1
+basePath: /api/v2/rj_stirling_pdf/batch-watermarking-bates-merge-engine
+schemaRef: ./batch_watermarking_bates_merge_engine_schema.json
+
+security:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  failClosed: true
+  trustedCredentialSources:
+    - Authorization Bearer (HMAC-SHA256 verified)
+    - X-API-Key (SHA-256 registered)
+    - stirling_session Cookie (HMAC-SHA256 verified)
+  rejectedUntrustedHeaders:
+    - X-Actor-Id
+    - X-User-Id
+    - X-Roles
+  tenantIsolation:
+    enforceHeaderMatch: X-Tenant-Id
+    crossTenantStatus: 403
+
+persistence:
+  flavorCompatibility: core
+  engine: jdbc
+  migration: app/core/src/main/resources/db/migration/V43_05__create_rj_stirling_pdf_core_f05_state_f05.sql
+  tables:
+    state: rj_stirling_pdf_core_f05_state_f05
+    audit: rj_stirling_pdf_core_f05_audit_f05
+  uniqueConstraints:
+    - [tenant_id, idempotency_key]
+  optimisticLockColumn: version
+  cascadingDelete: true
+
+endpoints:
+  - method: POST
+    path: /jobs
+    authRole: WRITE
+    requestSchema: BatchJobRequest
+    responses:
+      201: BatchJobRecord created with X-Output-SHA256 and X-Output-HMAC
+      200: Idempotent replay for identical payload
+      400: Invalid PDF, empty documents, or cyclic DAG steps
+      401: Missing or invalid credentials
+      403: Forbidden role or tenant mismatch
+      409: Divergent payload for existing idempotency key
+      429: Tenant job or page quota exceeded
+
+  - method: GET
+    path: /jobs/{id}
+    authRole: READ
+    responses:
+      200: Job metadata and audit trail
+      401: Missing or invalid credentials
+      403: Cross-tenant access denied
+      404: Job not found
+
+  - method: GET
+    path: /jobs/{id}/artifact
+    authRole: READ
+    responseHeaders:
+      - X-Output-SHA256
+      - X-Output-HMAC
+      - X-Event-Type
+    responses:
+      200: Merged PDF bytes (application/pdf) or degraded metadata JSON
+
+  - method: PATCH
+    path: /jobs/{id}/seal
+    authRole: WRITE
+    requestSchema: SealJobRequest
+    responses:
+      200: Job sealed and version incremented
+      409: Optimistic lock version conflict
+
+  - method: DELETE
+    path: /jobs/{id}
+    authRole: WRITE
+    responses:
+      200: Cascading delete completed without record resurrection
+
+  - method: GET
+    path: /jobs/{id}/stream
+    authRole: READ
+    produces: text/event-stream
+    responses:
+      200: Server-Sent Events stream for job status snapshot
+
+  - method: GET
+    path: /usage
+    authRole: READ
+    responses:
+      200: Immutable tenant usage and quota snapshot
+
+  - method: POST
+    path: /degraded-mode
+    authRole: ADMIN
+    requestSchema: DegradedModeRequest
+    responses:
+      200: Per-tenant degraded fallback toggled
+      403: Non-admin caller rejected
