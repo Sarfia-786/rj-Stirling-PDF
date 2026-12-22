@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.stirling.software/schemas/r43/pdf_a_3_archival_compliance_validator.v1.json",
+  "title": "PDF/A-3 Archival & Compliance Validator Contract (R43-F04)",
+  "type": "object",
+  "definitions": {
+    "ComplianceFinding": {
+      "type": "object",
+      "required": ["ruleId", "severity", "message", "sourceSpan"],
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": { "type": "string", "minLength": 1 },
+        "severity": { "type": "string", "enum": ["ERROR", "WARNING", "INFO"] },
+        "message": { "type": "string", "minLength": 1 },
+        "sourceSpan": { "type": "string", "minLength": 1 }
+      }
+    },
+    "WebhookConfig": {
+      "type": "object",
+      "required": ["url", "secret"],
+      "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "secret": { "type": "string", "minLength": 16 }
+      }
+    },
+    "ValidatePdfA3Request": {
+      "type": "object",
+      "required": ["idempotencyKey", "pdfBase64"],
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conformanceLevel": {
+          "type": "string",
+          "enum": ["PDF/A-3A", "PDF/A-3B", "PDF/A-3U"],
+          "default": "PDF/A-3B"
+        },
+        "pdfBase64": { "type": "string", "minLength": 8 },
+        "filename": { "type": "string", "maxLength": 255 },
+        "webhook": { "$ref": "#/definitions/WebhookConfig" }
+      }
+    },
+    "ValidationRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "tenantId",
+        "idempotencyKey",
+        "payloadSha256",
+        "state",
+        "version",
+        "conformanceLevel",
+        "compliant",
+        "confidenceScore",
+        "findings",
+        "auditChecksum",
+        "degradedFallbackUsed",
+        "latencyMs",
+        "createdAt",
+        "updatedAt",
+        "eventType"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "payloadSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "state": { "type": "string", "enum": ["VALIDATED", "ACKNOWLEDGED"] },
+        "version": { "type": "integer", "minimum": 1 },
+        "conformanceLevel": { "type": "string", "enum": ["PDF/A-3A", "PDF/A-3B", "PDF/A-3U"] },
+        "compliant": { "type": "boolean" },
+        "confidenceScore": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/ComplianceFinding" }
+        },
+        "auditChecksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "degradedFallbackUsed": { "type": "boolean" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "webhookSignature": { "type": ["string", "null"] },
+        "eventType": {
+          "type": "string",
+          "const": "com.signet.r43.pdf_a_3_archival_compliance_validator.v1"
+        }
+      }
+    }
+  }
+}

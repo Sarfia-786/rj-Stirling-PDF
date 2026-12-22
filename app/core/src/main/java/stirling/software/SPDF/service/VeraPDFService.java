@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
@@ -193,6 +194,31 @@ public class VeraPDFService {
             log.debug("VeraPDF Greenfield initialized successfully");
         } catch (Exception e) {
             log.error("Failed to initialize VeraPDF", e);
+        }
+    }
+
+    /** Checks exactly the selected PDF/A-3 profile. An empty result means no verdict. */
+    public Optional<PDFVerificationResult> validatePdfA3(byte[] pdfBytes, PDFAFlavour profile)
+            throws IOException, ValidationException, ModelParsingException, EncryptedPdfException {
+        if (profile != PDFAFlavour.PDFA_3_A
+                && profile != PDFAFlavour.PDFA_3_B
+                && profile != PDFAFlavour.PDFA_3_U) {
+            throw new IllegalArgumentException("A PDF/A-3 profile is required");
+        }
+        if (hasOversizedXmp(pdfBytes)) {
+            return Optional.empty();
+        }
+        try (PDFAParser parser =
+                Foundries.defaultInstance()
+                        .createParser(new ByteArrayInputStream(pdfBytes), profile)) {
+            PDFAValidator validator = Foundries.defaultInstance().createValidator(profile, false);
+            ValidationResult result = validator.validate(parser);
+            if (result.getPDFAFlavour() != profile) {
+                return Optional.empty();
+            }
+            return Optional.of(
+                    convertToVerificationResult(
+                            result, firstFlavour(detectedFlavours(parser)), profile));
         }
     }
 
