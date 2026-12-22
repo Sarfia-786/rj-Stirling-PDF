@@ -19,6 +19,7 @@ dependencies {
     }
 
     implementation project(':common')
+    implementation "org.springframework.security:spring-security-oauth2-jose:$springSecuritySamlVersion"
     implementation 'org.springframework.boot:spring-boot-starter-jetty'
     implementation 'org.eclipse.jetty.compression:jetty-compression-server'
     implementation 'org.eclipse.jetty.http2:jetty-http2-server'

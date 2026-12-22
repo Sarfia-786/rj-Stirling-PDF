@@ -16,7 +16,7 @@ Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` 
    - `AirGappedKeycloakService` enforces Kahn topological DAG validation (rejecting cycles and unknown dependencies with HTTP `400`), rejects outbound URL schemes in manifests in air-gapped mode (allowing only `local://`, `unix://`, `isolate://`, `inproc://`, `mem://`), computes `HmacSHA256` policy digests and `SHA-256` audit hash chains verified with constant-time `MessageDigest.isEqual`, and isolates per-tenant degraded-mode manifest validation via `ConcurrentHashMap.newKeySet()`.
 3. **Layer 3 (Fail-Closed REST & SSE API)**:
    - `AirGappedKeycloakController` is mounted at `/api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac`.
-   - Every endpoint authenticates exclusively via `PlatformAuthGuard` (`requireWrite`, `requireRead`, `requireAdmin`) and delegates `PlatformAuthException` to `authGuard.toErrorResponse(...)`. Raw identity or role headers (`X-Actor-*`, `X-User-*`, `X-Roles`) are never read or trusted.
+   - Every endpoint checks the shared read, write, or admin roles using the platform credential guard by default, or the explicitly configured offline Keycloak verifier. The controller delegates `PlatformAuthException` to `authGuard.toErrorResponse(...)`. Raw identity or role headers (`X-Actor-*`, `X-User-*`, `X-Roles`) are never read or trusted.
 4. **Layer 4 (Contracts, UI & Verification)**:
    - Canonical JSON Schema, YAML adapter manifest, accessible React/TypeScript panel (`AirGappedKeycloakPanel.tsx`), and JUnit 5 production test suite (`AirGappedKeycloakProductionTest.java`).
 
@@ -34,3 +34,11 @@ Configure the same stable, high-entropy `stirling.airgapped.policy.hmac-secret` 
 
 
 Send an `Idempotency-Key` header (1–128 characters) for provisioning. Existing clients may continue sending the JSON `idempotencyKey` field; if both are present, the values must match. Repeated identical requests for the same tenant/key return the original policy. A different payload for that tenant/key returns 409.
+
+## Optional offline Keycloak identity
+
+This option only authenticates callers of the F08 policy-management API. It does not start a sandbox or evaluate resource relationships. The API still reports `MANIFEST_ONLY` for runtime execution.
+
+- Set `stirling.airgapped.keycloak.enabled=true`, an exact HTTPS realm `issuer`, the expected client `audience`, the server-controlled tenant slug in `tenant`, and a local PEM RSA public-key path in `public-key-file`. All are under the same property prefix. An incomplete enabled configuration fails startup instead of falling back.
+- Configure Keycloak to include the policy audience and the corresponding client roles under `resource_access`. Only `stirling-policy-viewer`, `stirling-policy-operator`, and `stirling-policy-admin` on that client map to access. Tenant routing is the deployment's issuer-to-tenant binding, not a token or request tenant claim.
+- The verifier uses Spring Security's pinned-key JWT decoder. It does not fetch discovery metadata or keys. Use short-lived access tokens and coordinate key replacement and restart; offline verification does not consult live session revocation. Legacy platform credentials and relationship consistency tokens are not accepted in the enabled mode.

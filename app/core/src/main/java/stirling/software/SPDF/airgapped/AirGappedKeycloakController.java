@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -50,11 +51,28 @@ public class AirGappedKeycloakController {
     private final PlatformAuthGuard authGuard;
     private final AirGappedKeycloakService service;
 
+    private final OfflineKeycloakIdentity offlineIdentity;
+
     @Autowired
     public AirGappedKeycloakController(
-            PlatformAuthGuard authGuard, AirGappedKeycloakService service) {
+            PlatformAuthGuard authGuard,
+            AirGappedKeycloakService service,
+            OfflineKeycloakIdentity offlineIdentity) {
         this.authGuard = Objects.requireNonNull(authGuard, "authGuard must not be null");
         this.service = Objects.requireNonNull(service, "service must not be null");
+        this.offlineIdentity = offlineIdentity;
+    }
+
+    AirGappedKeycloakController(PlatformAuthGuard authGuard, AirGappedKeycloakService service) {
+        this(authGuard, service, null);
+    }
+
+    private PlatformAuthPrincipal authorize(
+            HttpServletRequest request, String tenant, Set<String> roles, String correlationId) {
+        if (offlineIdentity != null && offlineIdentity.enabled()) {
+            return offlineIdentity.authenticate(request, tenant, roles, correlationId);
+        }
+        return authGuard.authenticate(request, tenant, roles);
     }
 
     @PostMapping(
@@ -66,7 +84,9 @@ public class AirGappedKeycloakController {
         String correlationId = resolveCorrelationId(request);
         try {
             String expectedTenant = body == null ? null : body.tenantId();
-            PlatformAuthPrincipal principal = authGuard.requireWrite(request, expectedTenant);
+            PlatformAuthPrincipal principal =
+                    authorize(
+                            request, expectedTenant, PlatformAuthGuard.WRITE_ROLES, correlationId);
             ProvisionOutcome outcome =
                     service.provisionPolicy(
                             principal.tenantId(),
@@ -143,7 +163,8 @@ public class AirGappedKeycloakController {
             HttpServletRequest request, @PathVariable("id") String id) {
         String correlationId = resolveCorrelationId(request);
         try {
-            PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
+            PlatformAuthPrincipal principal =
+                    authorize(request, null, PlatformAuthGuard.READ_ROLES, correlationId);
             AirGappedPolicyRecord policy = service.getPolicy(principal.tenantId(), id);
 
             Map<String, Object> response = new LinkedHashMap<>();
@@ -176,7 +197,8 @@ public class AirGappedKeycloakController {
             @RequestBody LifecycleHookRequest body) {
         String correlationId = resolveCorrelationId(request);
         try {
-            PlatformAuthPrincipal principal = authGuard.requireWrite(request, null);
+            PlatformAuthPrincipal principal =
+                    authorize(request, null, PlatformAuthGuard.WRITE_ROLES, correlationId);
             AirGappedPolicyRecord updated =
                     service.transitionLifecycle(
                             principal.tenantId(), principal.principalId(), id, body);
@@ -223,7 +245,8 @@ public class AirGappedKeycloakController {
             HttpServletRequest request, @PathVariable("id") String id) {
         String correlationId = resolveCorrelationId(request);
         try {
-            PlatformAuthPrincipal principal = authGuard.requireWrite(request, null);
+            PlatformAuthPrincipal principal =
+                    authorize(request, null, PlatformAuthGuard.WRITE_ROLES, correlationId);
             boolean deleted = service.deletePolicy(principal.tenantId(), id);
             if (!deleted) {
                 return buildErrorResponse(
@@ -257,7 +280,8 @@ public class AirGappedKeycloakController {
             HttpServletRequest request, @PathVariable("id") String id) {
         String correlationId = resolveCorrelationId(request);
         try {
-            PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
+            PlatformAuthPrincipal principal =
+                    authorize(request, null, PlatformAuthGuard.READ_ROLES, correlationId);
             AirGappedPolicyRecord policy = service.getPolicy(principal.tenantId(), id);
 
             SseEmitter emitter = new SseEmitter(30_000L);
@@ -319,11 +343,17 @@ public class AirGappedKeycloakController {
     public ResponseEntity<Map<String, Object>> getUsage(HttpServletRequest request) {
         String correlationId = resolveCorrelationId(request);
         try {
-            PlatformAuthPrincipal principal = authGuard.requireRead(request, null);
+            PlatformAuthPrincipal principal =
+                    authorize(request, null, PlatformAuthGuard.READ_ROLES, correlationId);
             AirGappedTenantUsage usage = service.getUsage(principal.tenantId());
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("usage", usage);
+            response.put(
+                    "identityMode",
+                    offlineIdentity != null && offlineIdentity.enabled()
+                            ? "OFFLINE_KEYCLOAK"
+                            : "PLATFORM");
             response.put("runtimeStatus", RUNTIME_STATUS);
             response.put("degradedMode", service.isDegradedMode(principal.tenantId()));
             response.put("correlationId", correlationId);
@@ -346,7 +376,9 @@ public class AirGappedKeycloakController {
         String correlationId = resolveCorrelationId(request);
         try {
             String requestedTenant = body == null ? null : body.tenantId();
-            PlatformAuthPrincipal principal = authGuard.requireAdmin(request, requestedTenant);
+            PlatformAuthPrincipal principal =
+                    authorize(
+                            request, requestedTenant, PlatformAuthGuard.ADMIN_ROLES, correlationId);
             boolean enabled = body != null && body.enabled();
             service.setDegradedMode(principal.tenantId(), enabled);
 
