@@ -167,7 +167,7 @@ class PlatformCredentialLifecycleTest {
                 var statement = connection.createStatement()) {
             statement.execute(
                     "CREATE TABLE platform_api_keys (tenant_id VARCHAR(128), expires_at"
-                        + " TIMESTAMP)");
+                            + " TIMESTAMP)");
             assertThrows(BeanCreationException.class, () -> instance(db, secret, true));
         }
     }

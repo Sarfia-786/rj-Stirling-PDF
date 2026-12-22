@@ -31,11 +31,11 @@ final class PlatformSessionRevocations {
         JdbcTemplate jdbc = new JdbcTemplate(source);
         jdbc.execute(
                 "SELECT"
-                    + " key_id,key_hash,tenant_id,principal_id,roles_json,issued_at,expires_at,revoked_at"
-                    + " FROM platform_api_keys WHERE 1=0");
+                        + " key_id,key_hash,tenant_id,principal_id,roles_json,issued_at,expires_at,revoked_at"
+                        + " FROM platform_api_keys WHERE 1=0");
         jdbc.execute(
                 "SELECT tenant_id,token_id,expires_epoch FROM platform_session_revocations WHERE"
-                    + " 1=0");
+                        + " 1=0");
     }
 
     boolean contains(String tenant, String tokenId) {

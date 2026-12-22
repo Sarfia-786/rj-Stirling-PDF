@@ -301,8 +301,8 @@ public class PlatformTokenCodec {
     private void insertApiKeyJdbc(String keyHash, ApiKeyRecord record) {
         String sql =
                 "INSERT INTO platform_api_keys (key_id, key_hash, tenant_id, principal_id,"
-                    + " roles_json, issued_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?,"
-                    + " NULL)";
+                        + " roles_json, issued_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?,"
+                        + " NULL)";
         try (Connection conn = dataSource.getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, record.keyId());
