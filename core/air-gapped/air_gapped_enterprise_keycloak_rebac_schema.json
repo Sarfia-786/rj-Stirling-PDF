@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stirling.software/schemas/r43/air_gapped_enterprise_keycloak_rebac.v1.json",
+  "title": "Air-Gapped Enterprise Keycloak/ReBAC Policy Contract (R43-F08)",
+  "type": "object",
+  "properties": {
+    "eventType": {
+      "const": "com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1"
+    },
+    "provisionRequest": {
+      "$ref": "#/$defs/ProvisionRealmRequest"
+    },
+    "lifecycleRequest": {
+      "$ref": "#/$defs/LifecycleHookRequest"
+    },
+    "policyRecord": {
+      "$ref": "#/$defs/AirGappedPolicyRecord"
+    },
+    "tenantUsage": {
+      "$ref": "#/$defs/AirGappedTenantUsage"
+    },
+    "degradedModeRequest": {
+      "$ref": "#/$defs/DegradedModeRequest"
+    }
+  },
+  "$defs": {
+    "AbiVersion": {
+      "type": "string",
+      "enum": ["v1", "v2"]
+    },
+    "PolicyState": {
+      "type": "string",
+      "enum": ["PROVISIONED", "ACTIVE", "SUSPENDED", "DRAINING", "REVOKED"]
+    },
+    "CapabilityGrant": {
+      "type": "object",
+      "required": ["capabilityId", "resourceType", "relation", "allowedRoles", "offlineDeterministic"],
+      "additionalProperties": false,
+      "properties": {
+        "capabilityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resourceType": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "relation": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "allowedRoles": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "offlineDeterministic": { "type": "boolean" }
+      }
+    },
+    "PluginManifest": {
+      "type": "object",
+      "required": ["pluginId", "name", "abiVersion", "dependsOn", "capabilities", "configuredEndpoints"],
+      "additionalProperties": false,
+      "properties": {
+        "pluginId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "abiVersion": { "$ref": "#/$defs/AbiVersion" },
+        "dependsOn": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CapabilityGrant" }
+        },
+        "configuredEndpoints": {
+          "type": "array",
+          "description": "In air-gapped mode, only local://, unix://, isolate://, inproc://, and mem:// schemes are permitted.",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "ProvisionRealmRequest": {
+      "type": "object",
+      "required": ["tenantId", "realmName", "abiVersion", "airGappedMode", "plugins"],
+      "additionalProperties": false,
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Legacy field. Required if not sent as the Idempotency-Key header." },
+        "realmName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "abiVersion": { "$ref": "#/$defs/AbiVersion" },
+        "airGappedMode": { "type": "boolean" },
+        "plugins": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PluginManifest" }
+        },
+        "expectedPolicyDigest": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-fA-F]{64}$"
+        }
+      }
+    },
+    "LifecycleHookRequest": {
+      "type": "object",
+      "required": ["targetState", "expectedVersion"],
+      "additionalProperties": false,
+      "properties": {
+        "targetState": { "$ref": "#/$defs/PolicyState" },
+        "expectedVersion": { "type": "integer", "minimum": 1 },
+        "reason": { "type": ["string", "null"], "maxLength": 512 },
+        "abiVersion": { "type": ["string", "null"], "enum": ["v1", "v2", null] }
+      }
+    },
+    "AirGappedAuditTransition": {
+      "type": "object",
+      "required": [
+        "id",
+        "policyId",
+        "tenantId",
+        "sequenceNum",
+        "fromState",
+        "toState",
+        "actorId",
+        "eventType",
+        "prevChecksum",
+        "checksum",
+        "occurredAt"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "policyId": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "sequenceNum": { "type": "integer", "minimum": 1 },
+        "fromState": { "type": "string" },
+        "toState": { "type": "string" },
+        "actorId": { "type": "string" },
+        "eventType": { "const": "com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1" },
+        "reason": { "type": ["string", "null"] },
+        "prevChecksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "checksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "occurredAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AirGappedPolicyRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "tenantId",
+        "idempotencyKey",
+        "payloadSha256",
+        "state",
+        "version",
+        "realmName",
+        "abiVersion",
+        "policyDigest",
+        "auditChecksum",
+        "degradedFallbackUsed",
+        "latencyMs",
+        "plugins",
+        "topologicalOrder",
+        "auditTrail",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "payloadSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "state": { "$ref": "#/$defs/PolicyState" },
+        "version": { "type": "integer", "minimum": 1 },
+        "realmName": { "type": "string" },
+        "abiVersion": { "$ref": "#/$defs/AbiVersion" },
+        "policyDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "auditChecksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "degradedFallbackUsed": { "type": "boolean" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "plugins": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PluginManifest" }
+        },
+        "topologicalOrder": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "auditTrail": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AirGappedAuditTransition" }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AirGappedTenantUsage": {
+      "type": "object",
+      "required": [
+        "tenantId",
+        "activePolicies",
+        "totalProvisions",
+        "idempotentReplays",
+        "degradedEvaluations",
+        "deletedPolicies",
+        "totalAuditTransitions",
+        "measuredAt"
+      ],
+      "properties": {
+        "tenantId": { "type": "string" },
+        "activePolicies": { "type": "integer", "minimum": 0 },
+        "totalProvisions": { "type": "integer", "minimum": 0 },
+        "idempotentReplays": { "type": "integer", "minimum": 0 },
+        "degradedEvaluations": { "type": "integer", "minimum": 0 },
+        "deletedPolicies": { "type": "integer", "minimum": 0 },
+        "totalAuditTransitions": { "type": "integer", "minimum": 0 },
+        "measuredAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "DegradedModeRequest": {
+      "type": "object",
+      "required": ["tenantId", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enabled": { "type": "boolean" }
+      }
+    }
+  }
+}

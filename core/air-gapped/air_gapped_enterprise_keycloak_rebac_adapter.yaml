@@ -1,0 +1,75 @@
+featureId: R43-F08
+name: Air-Gapped Enterprise Keycloak/ReBAC
+eventType: com.signet.r43.air_gapped_enterprise_keycloak_rebac.v1
+basePath: /api/v2/rj_stirling_pdf/air-gapped-enterprise-keycloak-rebac
+authentication:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  failClosed: true
+  acceptedSchemes:
+    - Bearer (HMAC-SHA256 verified PlatformTokenCodec)
+    - X-API-Key (SHA-256 registered key)
+    - stirling_session (signed session cookie)
+  rejectedUntrustedHeaders:
+    - X-Actor-*
+    - X-User-*
+    - X-Roles
+persistence:
+  migration: V43_08__create_rj_stirling_pdf_core_f08_state_f08.sql
+  tables:
+    primary: rj_stirling_pdf_core_f08_state_f08
+    audit: rj_stirling_pdf_core_f08_audit_f08
+  constraints:
+    - UNIQUE(tenant_id, idempotency_key)
+    - OPTIMISTIC_LOCK(version)
+    - ON_DELETE_CASCADE(policy_id)
+cryptography:
+  auditHashChain: SHA-256
+  policyDigest: HmacSHA256
+  comparison: constant-time MessageDigest.isEqual
+abiLenses:
+  supportedVersions:
+    - v1
+    - v2
+airGappedIsolation:
+  allowedEndpointSchemes:
+    - local
+    - unix
+    - isolate
+    - inproc
+    - mem
+  dagValidation:
+    cycleDetection: Kahn topological sort
+    rejectUnknownDependencies: true
+degradedMode:
+  isolationScope: per-tenant
+  fallbackStrategy: deterministic-offline-rebac
+endpoints:
+  - method: POST
+    path: /policies
+    auth: requireWrite
+    responses: [200, 201, 400, 401, 403, 409]
+  - method: GET
+    path: /policies/{id}
+    auth: requireRead
+    responses: [200, 401, 403, 404]
+  - method: PATCH
+    path: /policies/{id}/lifecycle
+    auth: requireWrite
+    responses: [200, 400, 401, 403, 404, 409]
+  - method: DELETE
+    path: /policies/{id}
+    auth: requireWrite
+    responses: [200, 401, 403, 404]
+  - method: GET
+    path: /policies/{id}/stream
+    auth: requireRead
+    contentType: text/event-stream
+    responses: [200, 401, 403, 404]
+  - method: GET
+    path: /usage
+    auth: requireRead
+    responses: [200, 401, 403]
+  - method: POST
+    path: /degraded-mode
+    auth: requireAdmin
+    responses: [200, 400, 401, 403]
