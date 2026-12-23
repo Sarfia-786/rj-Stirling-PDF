@@ -27,6 +27,9 @@ import stirling.software.SPDF.r55acroform.R55AcroFormModels.UsageLedgerRecord;
  * JDBC-backed repository for R43-F55 AcroForm templates and immutable usage ledger. Uses a real
  * injected DataSource with strict tenant scoping and no in-memory fallback.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R55AcroFormRepository {
 
@@ -46,6 +49,10 @@ public class R55AcroFormRepository {
 
     @Autowired
     public R55AcroFormRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_55__create_rj_stirling_pdf_acroform_templates_f55.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

@@ -45,6 +45,9 @@ import tools.jackson.databind.ObjectMapper;
  * idempotency replay/conflict checks, SHA-256 payload hashing, HMAC-SHA256 form integrity sealing,
  * optimistic locking, per-tenant token-bucket rate limiting, circuit breaking, and SSE CloudEvents.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R55AcroFormService {
 
@@ -72,8 +75,7 @@ public class R55AcroFormService {
     public R55AcroFormService(
             R55AcroFormRepository repository,
             ObjectMapper objectMapper,
-            @Value(
-                            "${stirling.r55.acroform.hmac-secret:stirling-r55-acroform-default-hmac-key-32b}")
+            @Value("${stirling.r55.acroform.hmac-secret:${stirling.documents.hmac-secret}}")
                     String hmacSecretValue,
             @Value("${stirling.r55.acroform.rate-limit.capacity:60.0}") double maxTokens,
             @Value("${stirling.r55.acroform.rate-limit.refill-per-sec:10.0}")

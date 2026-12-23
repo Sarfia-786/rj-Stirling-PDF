@@ -38,6 +38,9 @@ import stirling.software.SPDF.r55acroform.R55AcroFormModels.UpdateAcroFormReques
 import stirling.software.SPDF.r55acroform.R55AcroFormModels.UsageLedgerRecord;
 
 /** REST + SSE controller for R43-F55 (Interactive AcroForm Builder & Flatten). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/interactive-acroform-builder-flatten",
