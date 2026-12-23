@@ -1,31 +1,40 @@
-import React from 'react';
-import { useState, useCallback, type KeyboardEvent } from 'react';
-import type { Batch3AuthConfig } from './batch3Api';
+import { useState, useCallback, type KeyboardEvent } from "react";
+import type { Batch3AuthConfig } from "@editor/features/batch3/batch3Api";
+import {
+  loadPlatformPanel,
+  type PlatformPanelModule,
+} from "@editor/features/platform/loadPlatformPanel";
 
-const _panelModules = import.meta.glob<Record<string, React.ComponentType<any>>>('./*Panel.tsx');
-function _lazyPanel(fileName: string, exportName: string) {
-  const loader = _panelModules[`./${fileName}.tsx`];
-  if (!loader) {
-    const MissingPanel: React.FC<any> = () => (
-      <div role="status" className="rounded-lg border border-dashed border-slate-300 p-6 text-sm text-slate-600">
-        Feature panel <code>{fileName}</code> is isolated on its dedicated feature PR branch and activates automatically once merged.
-      </div>
-    );
-    return MissingPanel;
-  }
-  return React.lazy(async () => {
-    const mod = await loader();
-    const Comp = (mod.default ?? mod[exportName]) as React.ComponentType<any>;
-    return { default: Comp };
-  });
-}
-const R07TelemetryPanel = _lazyPanel('R07TelemetryPanel', 'R07TelemetryPanel');
-const R12McpServerPanel = _lazyPanel('R12McpServerPanel', 'R12McpServerPanel');
-const R03CloudEventsPanel = _lazyPanel('R03CloudEventsPanel', 'R03CloudEventsPanel');
-const R24HybridSearchPanel = _lazyPanel('R24HybridSearchPanel', 'R24HybridSearchPanel');
-const R15CiQualityPanel = _lazyPanel('R15CiQualityPanel', 'R15CiQualityPanel');
+const panelModules = import.meta.glob<
+  PlatformPanelModule<{ auth: Batch3AuthConfig }>
+>("./*Panel.tsx");
+const R07TelemetryPanel = loadPlatformPanel(
+  panelModules,
+  "R07TelemetryPanel",
+  "R07TelemetryPanel",
+);
+const R12McpServerPanel = loadPlatformPanel(
+  panelModules,
+  "R12McpServerPanel",
+  "R12McpServerPanel",
+);
+const R03CloudEventsPanel = loadPlatformPanel(
+  panelModules,
+  "R03CloudEventsPanel",
+  "R03CloudEventsPanel",
+);
+const R24HybridSearchPanel = loadPlatformPanel(
+  panelModules,
+  "R24HybridSearchPanel",
+  "R24HybridSearchPanel",
+);
+const R15CiQualityPanel = loadPlatformPanel(
+  panelModules,
+  "R15CiQualityPanel",
+  "R15CiQualityPanel",
+);
 
-type Batch3TabId = 'r07' | 'r12' | 'r03' | 'r24' | 'r15';
+type Batch3TabId = "r07" | "r12" | "r03" | "r24" | "r15";
 
 interface TabItem {
   id: Batch3TabId;
@@ -34,19 +43,19 @@ interface TabItem {
 }
 
 const TABS: TabItem[] = [
-  { id: 'r07', code: 'R43-F11', label: 'Telemetry & SLO' },
-  { id: 'r12', code: 'R43-F12', label: 'MCP Tool Contracts' },
-  { id: 'r03', code: 'R43-F13', label: 'CloudEvents Bridge' },
-  { id: 'r24', code: 'R43-F14', label: 'Hybrid Search' },
-  { id: 'r15', code: 'R43-F15', label: 'CI Quality Gates' },
+  { id: "r07", code: "R43-F11", label: "Telemetry & SLO" },
+  { id: "r12", code: "R43-F12", label: "MCP Tool Contracts" },
+  { id: "r03", code: "R43-F13", label: "CloudEvents Bridge" },
+  { id: "r24", code: "R43-F14", label: "Hybrid Search" },
+  { id: "r15", code: "R43-F15", label: "CI Quality Gates" },
 ];
 
 export default function Batch3PlatformPage() {
-  const [activeTab, setActiveTab] = useState<Batch3TabId>('r07');
-  const [tenantId, setTenantId] = useState('tenant-default');
-  const [bearerToken, setBearerToken] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
+  const [activeTab, setActiveTab] = useState<Batch3TabId>("r07");
+  const [tenantId, setTenantId] = useState("tenant-default");
+  const [bearerToken, setBearerToken] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
 
   const auth: Batch3AuthConfig = {
     tenantId,
@@ -57,18 +66,18 @@ export default function Batch3PlatformPage() {
 
   const handleTabKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-      if (event.key === 'ArrowRight') {
+      if (event.key === "ArrowRight") {
         event.preventDefault();
         const next = TABS[(currentIndex + 1) % TABS.length];
         setActiveTab(next.id);
-      } else if (event.key === 'ArrowLeft') {
+      } else if (event.key === "ArrowLeft") {
         event.preventDefault();
         const prev = TABS[(currentIndex - 1 + TABS.length) % TABS.length];
         setActiveTab(prev.id);
-      } else if (event.key === 'Home') {
+      } else if (event.key === "Home") {
         event.preventDefault();
         setActiveTab(TABS[0].id);
-      } else if (event.key === 'End') {
+      } else if (event.key === "End") {
         event.preventDefault();
         setActiveTab(TABS[TABS.length - 1].id);
       }
@@ -77,10 +86,10 @@ export default function Batch3PlatformPage() {
   );
 
   const authModeLabel = bearerToken.trim()
-    ? 'Bearer Token'
+    ? "Bearer Token"
     : apiKey.trim()
-      ? 'X-API-Key'
-      : 'Unauthenticated (401 expected)';
+      ? "X-API-Key"
+      : "Unauthenticated (401 expected)";
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -91,15 +100,17 @@ export default function Batch3PlatformPage() {
               Stirling PDF Platform · Batch 3 Operations Console
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Interactive CRUD control plane for Telemetry SLOs, MCP Tool Contracts, CloudEvents Outbox, Hybrid Search, and CI Quality Gates.
+              Interactive CRUD control plane for Telemetry SLOs, MCP Tool
+              Contracts, CloudEvents Outbox, Hybrid Search, and CI Quality
+              Gates.
             </p>
           </div>
           <span
             aria-live="polite"
             className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium ${
               bearerToken.trim() || apiKey.trim()
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-amber-200 bg-amber-50 text-amber-800"
             }`}
           >
             Auth: {authModeLabel}
@@ -112,7 +123,10 @@ export default function Batch3PlatformPage() {
           className="mt-5 grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 md:grid-cols-4"
         >
           <div>
-            <label htmlFor="batch3-tenant-id" className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="batch3-tenant-id"
+              className="block text-xs font-medium text-slate-700"
+            >
               X-Tenant-Id
             </label>
             <input
@@ -125,7 +139,10 @@ export default function Batch3PlatformPage() {
             />
           </div>
           <div>
-            <label htmlFor="batch3-bearer-token" className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="batch3-bearer-token"
+              className="block text-xs font-medium text-slate-700"
+            >
               Authorization Bearer Token
             </label>
             <input
@@ -138,7 +155,10 @@ export default function Batch3PlatformPage() {
             />
           </div>
           <div>
-            <label htmlFor="batch3-api-key" className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="batch3-api-key"
+              className="block text-xs font-medium text-slate-700"
+            >
               X-API-Key
             </label>
             <input
@@ -151,7 +171,10 @@ export default function Batch3PlatformPage() {
             />
           </div>
           <div>
-            <label htmlFor="batch3-base-url" className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="batch3-base-url"
+              className="block text-xs font-medium text-slate-700"
+            >
               API Base URL (optional)
             </label>
             <input
@@ -166,8 +189,15 @@ export default function Batch3PlatformPage() {
         </section>
       </header>
 
-      <nav aria-label="Batch 3 Feature Panels" className="border-b border-slate-200">
-        <div role="tablist" aria-label="Batch 3 modules" className="flex flex-wrap gap-2">
+      <nav
+        aria-label="Batch 3 Feature Panels"
+        className="border-b border-slate-200"
+      >
+        <div
+          role="tablist"
+          aria-label="Batch 3 modules"
+          className="flex flex-wrap gap-2"
+        >
           {TABS.map((tab, index) => {
             const isSelected = activeTab === tab.id;
             return (
@@ -183,11 +213,13 @@ export default function Batch3PlatformPage() {
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
                 className={`rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-medium transition focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                   isSelected
-                    ? 'border-indigo-600 bg-indigo-50/70 text-indigo-700'
-                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                    ? "border-indigo-600 bg-indigo-50/70 text-indigo-700"
+                    : "border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900"
                 }`}
               >
-                <span className="mr-1.5 font-mono text-xs opacity-75">{tab.code}</span>
+                <span className="mr-1.5 font-mono text-xs opacity-75">
+                  {tab.code}
+                </span>
                 {tab.label}
               </button>
             );
@@ -201,11 +233,11 @@ export default function Batch3PlatformPage() {
         aria-labelledby={`tab-${activeTab}`}
         tabIndex={0}
       >
-        {activeTab === 'r07' && <R07TelemetryPanel auth={auth} />}
-        {activeTab === 'r12' && <R12McpServerPanel auth={auth} />}
-        {activeTab === 'r03' && <R03CloudEventsPanel auth={auth} />}
-        {activeTab === 'r24' && <R24HybridSearchPanel auth={auth} />}
-        {activeTab === 'r15' && <R15CiQualityPanel auth={auth} />}
+        {activeTab === "r07" && <R07TelemetryPanel auth={auth} />}
+        {activeTab === "r12" && <R12McpServerPanel auth={auth} />}
+        {activeTab === "r03" && <R03CloudEventsPanel auth={auth} />}
+        {activeTab === "r24" && <R24HybridSearchPanel auth={auth} />}
+        {activeTab === "r15" && <R15CiQualityPanel auth={auth} />}
       </div>
     </main>
   );

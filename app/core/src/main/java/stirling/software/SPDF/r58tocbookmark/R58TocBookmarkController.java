@@ -38,6 +38,9 @@ import stirling.software.SPDF.r58tocbookmark.R58TocBookmarkModels.UpdateTocBookm
 import stirling.software.SPDF.r58tocbookmark.R58TocBookmarkModels.UsageLedgerRecord;
 
 /** REST + SSE controller for R43-F58 (Header/Footer, TOC & Auto-Bookmark). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/header-footer-toc-auto-bookmark",

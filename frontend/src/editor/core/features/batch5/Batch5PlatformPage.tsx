@@ -1,31 +1,40 @@
-import React from 'react';
-import { useState, useCallback, type KeyboardEvent } from 'react';
-import type { Batch5AuthConfig } from './batch5Api';
+import { useState, useCallback, type KeyboardEvent } from "react";
+import type { Batch5AuthConfig } from "@editor/features/batch5/batch5Api";
+import {
+  loadPlatformPanel,
+  type PlatformPanelModule,
+} from "@editor/features/platform/loadPlatformPanel";
 
-const _panelModules = import.meta.glob<Record<string, React.ComponentType<any>>>('./*Panel.tsx');
-function _lazyPanel(fileName: string, exportName: string) {
-  const loader = _panelModules[`./${fileName}.tsx`];
-  if (!loader) {
-    const MissingPanel: React.FC<any> = () => (
-      <div role="status" className="rounded-lg border border-dashed border-slate-300 p-6 text-sm text-slate-600">
-        Feature panel <code>{fileName}</code> is isolated on its dedicated feature PR branch and activates automatically once merged.
-      </div>
-    );
-    return MissingPanel;
-  }
-  return React.lazy(async () => {
-    const mod = await loader();
-    const Comp = (mod.default ?? mod[exportName]) as React.ComponentType<any>;
-    return { default: Comp };
-  });
-}
-const R21PerfCachePanel = _lazyPanel('R21PerfCachePanel', 'R21PerfCachePanel');
-const R22CrdtCollabPanel = _lazyPanel('R22CrdtCollabPanel', 'R22CrdtCollabPanel');
-const R23AnalyticsPanel = _lazyPanel('R23AnalyticsPanel', 'R23AnalyticsPanel');
-const R24ExportPanel = _lazyPanel('R24ExportPanel', 'R24ExportPanel');
-const R25FeatureFlagsPanel = _lazyPanel('R25FeatureFlagsPanel', 'R25FeatureFlagsPanel');
+const panelModules = import.meta.glob<
+  PlatformPanelModule<{ auth: Batch5AuthConfig }>
+>("./*Panel.tsx");
+const R21PerfCachePanel = loadPlatformPanel(
+  panelModules,
+  "R21PerfCachePanel",
+  "R21PerfCachePanel",
+);
+const R22CrdtCollabPanel = loadPlatformPanel(
+  panelModules,
+  "R22CrdtCollabPanel",
+  "R22CrdtCollabPanel",
+);
+const R23AnalyticsPanel = loadPlatformPanel(
+  panelModules,
+  "R23AnalyticsPanel",
+  "R23AnalyticsPanel",
+);
+const R24ExportPanel = loadPlatformPanel(
+  panelModules,
+  "R24ExportPanel",
+  "R24ExportPanel",
+);
+const R25FeatureFlagsPanel = loadPlatformPanel(
+  panelModules,
+  "R25FeatureFlagsPanel",
+  "R25FeatureFlagsPanel",
+);
 
-type Batch5TabId = 'r21' | 'r22' | 'r23' | 'r24' | 'r25';
+type Batch5TabId = "r21" | "r22" | "r23" | "r24" | "r25";
 
 interface TabDefinition {
   id: Batch5TabId;
@@ -36,51 +45,51 @@ interface TabDefinition {
 
 const TABS: readonly TabDefinition[] = [
   {
-    id: 'r21',
-    code: 'R43-F21',
-    label: 'Edge Cache & Latency',
-    description: 'Edge caching, streaming routes & P95 latency SLOs',
+    id: "r21",
+    code: "R43-F21",
+    label: "Edge Cache & Latency",
+    description: "Edge caching, streaming routes & P95 latency SLOs",
   },
   {
-    id: 'r22',
-    code: 'R43-F22',
-    label: 'CRDT Co-Editing',
-    description: 'R11 multiplayer CRDT state vectors & presence',
+    id: "r22",
+    code: "R43-F22",
+    label: "CRDT Co-Editing",
+    description: "R11 multiplayer CRDT state vectors & presence",
   },
   {
-    id: 'r23',
-    code: 'R43-F23',
-    label: 'Embedded Analytics',
-    description: 'R37 executive dashboards & cron refresh policies',
+    id: "r23",
+    code: "R43-F23",
+    label: "Embedded Analytics",
+    description: "R37 executive dashboards & cron refresh policies",
   },
   {
-    id: 'r24',
-    code: 'R43-F24',
-    label: 'Branded PDF Export',
-    description: 'R01 deterministic AST-to-PDF branded report exports',
+    id: "r24",
+    code: "R43-F24",
+    label: "Branded PDF Export",
+    description: "R01 deterministic AST-to-PDF branded report exports",
   },
   {
-    id: 'r25',
-    code: 'R43-F25',
-    label: 'Feature Flags SDK',
-    description: 'R16 controlled percentage rollouts & variants',
+    id: "r25",
+    code: "R43-F25",
+    label: "Feature Flags SDK",
+    description: "R16 controlled percentage rollouts & variants",
   },
 ] as const;
 
 export default function Batch5PlatformPage() {
-  const [activeTab, setActiveTab] = useState<Batch5TabId>('r21');
-  const [tenantId, setTenantId] = useState<string>('tenant-default');
-  const [bearerToken, setBearerToken] = useState<string>('');
-  const [apiKey, setApiKey] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<Batch5TabId>("r21");
+  const [tenantId, setTenantId] = useState<string>("tenant-default");
+  const [bearerToken, setBearerToken] = useState<string>("");
+  const [apiKey, setApiKey] = useState<string>("");
   const [appliedAuth, setAppliedAuth] = useState<Batch5AuthConfig>({
-    tenantId: 'tenant-default',
-    bearerToken: '',
-    apiKey: '',
+    tenantId: "tenant-default",
+    bearerToken: "",
+    apiKey: "",
   });
 
   const handleApplyAuth = useCallback(() => {
     setAppliedAuth({
-      tenantId: tenantId.trim() || 'tenant-default',
+      tenantId: tenantId.trim() || "tenant-default",
       bearerToken: bearerToken.trim(),
       apiKey: apiKey.trim(),
     });
@@ -88,23 +97,23 @@ export default function Batch5PlatformPage() {
 
   const handleTabKeyDown = useCallback(
     (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-      if (e.key === 'ArrowRight') {
+      if (e.key === "ArrowRight") {
         e.preventDefault();
         const next = TABS[(index + 1) % TABS.length];
         setActiveTab(next.id);
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         const prev = TABS[(index - 1 + TABS.length) % TABS.length];
         setActiveTab(prev.id);
-      } else if (e.key === 'Home') {
+      } else if (e.key === "Home") {
         e.preventDefault();
         setActiveTab(TABS[0].id);
-      } else if (e.key === 'End') {
+      } else if (e.key === "End") {
         e.preventDefault();
         setActiveTab(TABS[TABS.length - 1].id);
       }
     },
-    []
+    [],
   );
 
   const authConfigured =
@@ -119,7 +128,8 @@ export default function Batch5PlatformPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
-              Stirling PDF Production Platform &bull; Batch 5 (R43-F21 &ndash; R43-F25)
+              Stirling PDF Production Platform &bull; Batch 5 (R43-F21 &ndash;
+              R43-F25)
             </p>
             <h1 id="batch5-platform-title" className="mt-1 text-2xl font-bold">
               Batch 5 Enterprise Control Plane
@@ -130,8 +140,8 @@ export default function Batch5PlatformPage() {
             aria-live="polite"
             className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
               authConfigured
-                ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
-                : 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
+                ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40"
+                : "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40"
             }`}
           >
             {authConfigured
@@ -145,7 +155,10 @@ export default function Batch5PlatformPage() {
           className="mt-5 grid grid-cols-1 gap-3 rounded-lg bg-slate-800/80 p-4 md:grid-cols-4"
         >
           <div>
-            <label htmlFor="b5-tenant-id" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="b5-tenant-id"
+              className="block text-xs font-medium text-slate-300"
+            >
               X-Tenant-Id
             </label>
             <input
@@ -158,7 +171,10 @@ export default function Batch5PlatformPage() {
             />
           </div>
           <div>
-            <label htmlFor="b5-bearer-token" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="b5-bearer-token"
+              className="block text-xs font-medium text-slate-300"
+            >
               Authorization Bearer Token
             </label>
             <input
@@ -172,7 +188,10 @@ export default function Batch5PlatformPage() {
             />
           </div>
           <div>
-            <label htmlFor="b5-api-key" className="block text-xs font-medium text-slate-300">
+            <label
+              htmlFor="b5-api-key"
+              className="block text-xs font-medium text-slate-300"
+            >
               X-API-Key
             </label>
             <input
@@ -218,15 +237,17 @@ export default function Batch5PlatformPage() {
                 onKeyDown={(e) => handleTabKeyDown(e, index)}
                 className={`rounded-xl border p-3 text-left transition ${
                   selected
-                    ? 'border-indigo-600 bg-indigo-50 text-indigo-950 shadow-sm'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    ? "border-indigo-600 bg-indigo-50 text-indigo-950 shadow-sm"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                 }`}
               >
                 <div className="text-xs font-semibold uppercase tracking-wide text-indigo-600">
                   {tab.code}
                 </div>
                 <div className="mt-0.5 text-sm font-semibold">{tab.label}</div>
-                <div className="mt-0.5 text-xs text-slate-500">{tab.description}</div>
+                <div className="mt-0.5 text-xs text-slate-500">
+                  {tab.description}
+                </div>
               </button>
             );
           })}
@@ -239,11 +260,11 @@ export default function Batch5PlatformPage() {
         aria-labelledby={`tab-${activeTab}`}
         tabIndex={0}
       >
-        {activeTab === 'r21' && <R21PerfCachePanel auth={appliedAuth} />}
-        {activeTab === 'r22' && <R22CrdtCollabPanel auth={appliedAuth} />}
-        {activeTab === 'r23' && <R23AnalyticsPanel auth={appliedAuth} />}
-        {activeTab === 'r24' && <R24ExportPanel auth={appliedAuth} />}
-        {activeTab === 'r25' && <R25FeatureFlagsPanel auth={appliedAuth} />}
+        {activeTab === "r21" && <R21PerfCachePanel auth={appliedAuth} />}
+        {activeTab === "r22" && <R22CrdtCollabPanel auth={appliedAuth} />}
+        {activeTab === "r23" && <R23AnalyticsPanel auth={appliedAuth} />}
+        {activeTab === "r24" && <R24ExportPanel auth={appliedAuth} />}
+        {activeTab === "r25" && <R25FeatureFlagsPanel auth={appliedAuth} />}
       </div>
     </main>
   );

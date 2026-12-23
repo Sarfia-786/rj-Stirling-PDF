@@ -27,6 +27,9 @@ import stirling.software.SPDF.r58tocbookmark.R58TocBookmarkModels.UsageLedgerRec
  * usage ledger. Uses a real injected DataSource with strict tenant scoping and no in-memory
  * fallback.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R58TocBookmarkRepository {
 
@@ -46,6 +49,10 @@ public class R58TocBookmarkRepository {
 
     @Autowired
     public R58TocBookmarkRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_58__create_rj_stirling_pdf_toc_bookmarks_f58.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

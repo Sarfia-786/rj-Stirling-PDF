@@ -44,6 +44,9 @@ import tools.jackson.databind.ObjectMapper;
  * sealing, optimistic locking, per-tenant token-bucket rate limiting, circuit breaking, and SSE
  * CloudEvents.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R58TocBookmarkService {
 
@@ -70,8 +73,7 @@ public class R58TocBookmarkService {
     public R58TocBookmarkService(
             R58TocBookmarkRepository repository,
             ObjectMapper objectMapper,
-            @Value(
-                            "${stirling.r58.tocbookmark.hmac-secret:stirling-r58-tocbookmark-default-hmac-key-32b}")
+            @Value("${stirling.r58.tocbookmark.hmac-secret:${stirling.documents.hmac-secret}}")
                     String hmacSecretValue,
             @Value("${stirling.r58.tocbookmark.rate-limit.capacity:60.0}") double maxTokens,
             @Value("${stirling.r58.tocbookmark.rate-limit.refill-per-sec:10.0}")
