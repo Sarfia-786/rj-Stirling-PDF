@@ -40,6 +40,9 @@ import stirling.software.SPDF.r54preflight.R54PreflightModels.PreflightUsageReco
 import stirling.software.SPDF.r54preflight.R54PreflightModels.UpdatePreflightRequest;
 
 /** REST + SSE controller for R43-F54 (Booklet, N-Up, Crop & Print Preflight). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/booklet-n-up-crop-print-preflight",

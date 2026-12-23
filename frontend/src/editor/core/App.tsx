@@ -11,20 +11,54 @@ import Onboarding from "@editor/components/onboarding/Onboarding";
 
 const MobileScannerPage = lazy(() => import("@editor/pages/MobileScannerPage"));
 const MobileSignPage = lazy(() => import("@editor/pages/MobileSignPage"));
-const Batch3PlatformPage = lazy(() => import("./features/batch3/Batch3PlatformPage"));
-const Batch4PlatformPage = lazy(() => import("./features/batch4/Batch4PlatformPage"));
-const Batch5PlatformPage = lazy(() => import("./features/batch5/Batch5PlatformPage"));
-const Batch6PlatformPage = lazy(() => import("./features/batch6/Batch6PlatformPage"));
-const Batch7PlatformPage = lazy(() => import("./features/batch7/Batch7PlatformPage"));
-const Batch8PlatformPage = lazy(() => import("./features/batch8/Batch8PlatformPage"));
-const Batch9PlatformPage = lazy(() => import("./features/batch9/Batch9PlatformPage"));
-const Batch10PlatformPage = lazy(() => import("./features/batch10/Batch10PlatformPage"));
-const Batch11PlatformPage = lazy(() => import("./features/batch11/Batch11PlatformPage"));
-const Batch12PlatformPage = lazy(() => import("./features/batch12/Batch12PlatformPage"));
-const Batch13PlatformPage = lazy(() => import("./features/batch13/Batch13PlatformPage"));
-const Batch14PlatformPage = lazy(() => import("./features/batch14/Batch14PlatformPage"));
-const Batch15PlatformPage = lazy(() => import("./features/batch15/Batch15PlatformPage"));
-const Batch16PlatformPage = lazy(() => import("./features/batch16/Batch16PlatformPage"));
+const Batch1PlatformPage = lazy(
+  () => import("@editor/features/batch1/Batch1PlatformPage"),
+);
+const Batch2PlatformPage = lazy(
+  () => import("@editor/features/batch2/Batch2PlatformPage"),
+);
+const Batch3PlatformPage = lazy(
+  () => import("@editor/features/batch3/Batch3PlatformPage"),
+);
+const Batch4PlatformPage = lazy(
+  () => import("@editor/features/batch4/Batch4PlatformPage"),
+);
+const Batch5PlatformPage = lazy(
+  () => import("@editor/features/batch5/Batch5PlatformPage"),
+);
+const Batch6PlatformPage = lazy(
+  () => import("@editor/features/batch6/Batch6PlatformPage"),
+);
+const Batch7PlatformPage = lazy(
+  () => import("@editor/features/batch7/Batch7PlatformPage"),
+);
+const Batch8PlatformPage = lazy(
+  () => import("@editor/features/batch8/Batch8PlatformPage"),
+);
+const Batch9PlatformPage = lazy(
+  () => import("@editor/features/batch9/Batch9PlatformPage"),
+);
+const Batch10PlatformPage = lazy(
+  () => import("@editor/features/batch10/Batch10PlatformPage"),
+);
+const Batch11PlatformPage = lazy(
+  () => import("@editor/features/batch11/Batch11PlatformPage"),
+);
+const Batch12PlatformPage = lazy(
+  () => import("@editor/features/batch12/Batch12PlatformPage"),
+);
+const Batch13PlatformPage = lazy(
+  () => import("@editor/features/batch13/Batch13PlatformPage"),
+);
+const Batch14PlatformPage = lazy(
+  () => import("@editor/features/batch14/Batch14PlatformPage"),
+);
+const Batch15PlatformPage = lazy(
+  () => import("@editor/features/batch15/Batch15PlatformPage"),
+);
+const Batch16PlatformPage = lazy(
+  () => import("@editor/features/batch16/Batch16PlatformPage"),
+);
 
 // Import global styles
 import "@editor/styles/tailwind.css";
@@ -54,6 +88,24 @@ export default function App() {
           element={
             <PublicRouteProviders>
               <MobileSignPage />
+            </PublicRouteProviders>
+          }
+        />
+
+        <Route
+          path="/platform/batch1/*"
+          element={
+            <PublicRouteProviders>
+              <Batch1PlatformPage />
+            </PublicRouteProviders>
+          }
+        />
+
+        <Route
+          path="/platform/batch2/*"
+          element={
+            <PublicRouteProviders>
+              <Batch2PlatformPage />
             </PublicRouteProviders>
           }
         />

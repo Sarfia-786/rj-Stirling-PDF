@@ -41,6 +41,9 @@ import tools.jackson.databind.ObjectMapper;
  * validation, SHA-256 idempotency digests, HMAC-SHA256 preflight attestation signatures, optimistic
  * locking, and tenant-scoped audit logging.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R54PreflightService {
 
@@ -55,7 +58,8 @@ public class R54PreflightService {
     public R54PreflightService(
             R54PreflightRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.r54.preflight.hmac-secret:}") String configuredSecret) {
+            @Value("${stirling.r54.preflight.hmac-secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(repository, objectMapper, resolveKeyBytes(configuredSecret));
     }
 

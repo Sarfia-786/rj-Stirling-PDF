@@ -24,6 +24,9 @@ import stirling.software.SPDF.r54preflight.R54PreflightModels.PreflightUsageReco
  * JDBC repository for R43-F54 print preflight records and usage audit events. Uses real DataSource
  * connections with parameterized SQL and zero in-memory fallback.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R54PreflightRepository {
 
@@ -40,6 +43,10 @@ public class R54PreflightRepository {
 
     @Autowired
     public R54PreflightRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_54__create_rj_stirling_pdf_print_preflights_f54.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

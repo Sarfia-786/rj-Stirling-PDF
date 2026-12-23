@@ -112,6 +112,7 @@ for (let i = 0; i < 32; i++) {
 // Force override crypto.subtle to avoid Node.js native implementation
 Object.defineProperty(globalThis, "crypto", {
   value: {
+    randomUUID: globalThis.crypto.randomUUID.bind(globalThis.crypto),
     subtle: {
       digest: vi
         .fn()
