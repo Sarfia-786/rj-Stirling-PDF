@@ -1,0 +1,89 @@
+contract_id: contracts.ai.router.openai.v1
+feature_id: R43-F10
+service_name: r38-unified-ai-router-dlp-guardrails
+event_type: com.signet.r43.r38_unified_ai_router_dlp_guardrails.v1
+base_path: /api/v2/rj_stirling_pdf/r38-unified-ai-router-dlp-guardrails
+auth:
+  guard: stirling.software.SPDF.platform.auth.PlatformAuthGuard
+  fail_closed: true
+  trust_raw_identity_headers: false
+  schemes:
+    - bearer_hmac_sha256
+    - api_key_sha256
+    - signed_session_cookie
+routing:
+  algorithm: pareto_cost_latency_quality
+  target_overhead_ms: 10
+  degraded_fallback:
+    mode: per_tenant
+    policy_id: SES-2
+    model_id: stirling-local-llama3-8b-q4
+    provider: local-ses2
+dlp_guardrails:
+  modes:
+    - BLOCK
+    - REDACT
+    - AUDIT_ONLY
+  default_mode: BLOCK
+  detectors:
+    - id: DLP_PRIVATE_KEY
+      category: PRIVATE_KEY
+      severity: CRITICAL
+    - id: DLP_AWS_KEY
+      category: AWS_ACCESS_KEY
+      severity: CRITICAL
+    - id: DLP_SSN
+      category: SSN
+      severity: HIGH
+    - id: DLP_PAYMENT_CARD
+      category: PAYMENT_CARD
+      severity: HIGH
+      luhn_verified: true
+    - id: DLP_EMAIL
+      category: EMAIL
+      severity: MEDIUM
+cryptography:
+  audit_chain_hash: SHA-256
+  routing_receipt_mac: HmacSHA256
+  constant_time_comparison: true
+persistence:
+  migration: V43_10__create_rj_stirling_pdf_ai_routing_traces_f10.sql
+  tables:
+    - rj_stirling_pdf_ai_routing_traces_f10
+    - rj_stirling_pdf_ai_routing_audit_f10
+  idempotency_unique_key:
+    - tenant_id
+    - idempotency_key
+  optimistic_locking_column: version
+  cascading_delete: true
+endpoints:
+  - method: POST
+    path: /routes
+    role_scope: WRITE
+    success_status: 201
+    replay_status: 200
+  - method: GET
+    path: /routes/{id}
+    role_scope: READ
+    success_status: 200
+  - method: PATCH
+    path: /routes/{id}/state
+    role_scope: WRITE
+    success_status: 200
+  - method: DELETE
+    path: /routes/{id}
+    role_scope: WRITE
+    success_status: 204
+  - method: GET
+    path: /routes/{id}/stream
+    role_scope: READ
+    content_type: text/event-stream
+    success_status: 200
+  - method: GET
+    path: /usage
+    role_scope: READ
+    success_status: 200
+  - method: POST
+    path: /degraded-mode
+    role_scope: ADMIN
+    success_status: 200

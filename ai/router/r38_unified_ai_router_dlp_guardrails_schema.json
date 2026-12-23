@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://signet.stirling.software/schemas/r38_unified_ai_router_dlp_guardrails_schema.json",
+  "title": "R38 Unified AI Router & DLP Guardrails Contract Schema",
+  "type": "object",
+  "$defs": {
+    "ModelCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modelId",
+        "provider",
+        "costPer1kTokensUsd",
+        "expectedLatencyMs",
+        "qualityScore",
+        "localFallbackCapable"
+      ],
+      "properties": {
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "costPer1kTokensUsd": { "type": "number", "minimum": 0 },
+        "expectedLatencyMs": { "type": "integer", "minimum": 1 },
+        "qualityScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "localFallbackCapable": { "type": "boolean" }
+      }
+    },
+    "DlpViolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ruleId", "category", "severity", "startIndex", "endIndex", "maskedMatch"],
+      "properties": {
+        "ruleId": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": ["PRIVATE_KEY", "AWS_ACCESS_KEY", "SSN", "PAYMENT_CARD", "EMAIL"]
+        },
+        "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "startIndex": { "type": "integer", "minimum": 0 },
+        "endIndex": { "type": "integer", "minimum": 0 },
+        "maskedMatch": { "type": "string" }
+      }
+    },
+    "RoutePromptRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt"],
+      "properties": {
+        "prompt": { "type": "string", "minLength": 1 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dlpMode": { "type": "string", "enum": ["BLOCK", "REDACT", "AUDIT_ONLY"] },
+        "maxCostUsd": { "type": "number", "minimum": 0 },
+        "maxLatencyMs": { "type": "integer", "minimum": 1 },
+        "minQualityScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "estimatedTokens": { "type": "integer", "minimum": 1 },
+        "candidates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ModelCandidate" }
+        }
+      }
+    },
+    "UpdateTraceStateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nextState", "expectedVersion"],
+      "properties": {
+        "nextState": {
+          "type": "string",
+          "enum": ["ROUTED", "COMPLETED", "FAILED", "CANCELLED", "ARCHIVED", "DLP_BLOCKED"]
+        },
+        "expectedVersion": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "AiRoutingTraceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tenantId",
+        "idempotencyKey",
+        "payloadSha256",
+        "state",
+        "version",
+        "selectedModel",
+        "provider",
+        "estimatedCostUsd",
+        "estimatedLatencyMs",
+        "qualityScore",
+        "dlpBlocked",
+        "dlpFindingsCount",
+        "dlpMode",
+        "routingReceiptHmac",
+        "auditChecksum",
+        "degradedFallbackUsed",
+        "latencyMs",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "eventType"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "payloadSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "state": {
+          "type": "string",
+          "enum": ["ROUTED", "COMPLETED", "FAILED", "CANCELLED", "ARCHIVED", "DLP_BLOCKED"]
+        },
+        "version": { "type": "integer", "minimum": 1 },
+        "selectedModel": { "type": "string" },
+        "provider": { "type": "string" },
+        "estimatedCostUsd": { "type": "number", "minimum": 0 },
+        "estimatedLatencyMs": { "type": "integer", "minimum": 0 },
+        "qualityScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "dlpBlocked": { "type": "boolean" },
+        "dlpFindingsCount": { "type": "integer", "minimum": 0 },
+        "dlpMode": { "type": "string", "enum": ["BLOCK", "REDACT", "AUDIT_ONLY"] },
+        "sanitizedPrompt": { "type": "string" },
+        "dlpFindings": { "type": "array", "items": { "$ref": "#/$defs/DlpViolation" } },
+        "routingReceiptHmac": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "auditChecksum": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "degradedFallbackUsed": { "type": "boolean" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "eventType": {
+          "const": "com.signet.r43.r38_unified_ai_router_dlp_guardrails.v1"
+        }
+      }
+    }
+  }
+}
