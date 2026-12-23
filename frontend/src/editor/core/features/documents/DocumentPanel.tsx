@@ -1,3 +1,4 @@
+import { withBasePath } from "@editor/constants/app";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 export type Auth = { tenantId: string; bearerToken: string; apiKey?: string };
 type Value = string | boolean | number;
@@ -15,7 +16,11 @@ type Props = {
   perItemUsage?: boolean;
   options?: string;
   children?: ReactNode;
-  prepare?: (files: File[], editing: boolean) => Promise<Values>;
+  prepare?: (
+    files: File[],
+    editing: boolean,
+    values: Values,
+  ) => Promise<Values>;
 };
 export async function digest(bytes: ArrayBuffer) {
   return Array.from(
@@ -46,7 +51,7 @@ async function request(
   if (auth.tenantId.trim()) headers.set("X-Tenant-Id", auth.tenantId.trim());
   if (key) headers.set("Idempotency-Key", key);
   if (typeof body === "string") headers.set("Content-Type", "application/json");
-  const res = await fetch(url, {
+  const res = await fetch(withBasePath(url), {
     signal,
     method,
     body,
@@ -180,7 +185,7 @@ export default function DocumentPanel(props: Props) {
     void run("Saving…", async (signal) => {
       const data: Values = {
         ...values,
-        ...(await props.prepare?.(files, !!selected)),
+        ...(await props.prepare?.(files, !!selected, values)),
       };
       if (selected) {
         data[versionField] = selected.version;
