@@ -1,12 +1,27 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import DocumentPanel, {
   type Auth,
   digest,
 } from "@editor/features/documents/DocumentPanel";
 export default function R77StampQrPanel({ auth }: { auth: Auth }) {
+  const [session, setSession] = useState({ auth, revision: 0 });
+  if (
+    session.auth.tenantId !== auth.tenantId ||
+    session.auth.bearerToken !== auth.bearerToken ||
+    session.auth.apiKey !== auth.apiKey
+  ) {
+    setSession({ auth, revision: session.revision + 1 });
+    return null;
+  }
+  return <Editor key={session.revision} auth={auth} />;
+}
+
+function Editor({ auth }: { auth: Auth }) {
   const [artwork, setArtwork] = useState("");
   const [artError, setArtError] = useState("");
+  const generation = useRef(0);
   async function selectImage(file?: File) {
+    const request = ++generation.current;
     setArtwork("");
     setArtError("");
     if (!file) return;
@@ -22,6 +37,7 @@ export default function R77StampQrPanel({ auth }: { auth: Auth }) {
       const image = new Image();
       image.src = url;
       await image.decode();
+      if (request !== generation.current) return;
       const canvas = document.createElement("canvas");
       canvas.width = 192;
       canvas.height = 192;
@@ -38,6 +54,7 @@ export default function R77StampQrPanel({ auth }: { auth: Auth }) {
         );
       setArtwork(data);
     } catch {
+      if (request !== generation.current) return;
       setArtError("Could not read the artwork. Choose a simpler PNG or SVG.");
     } finally {
       URL.revokeObjectURL(url);

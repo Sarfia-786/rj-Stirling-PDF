@@ -39,3 +39,24 @@ it("uses the saved tenant version and reports denied execution for custom-stamp-
     "Access denied",
   );
 });
+
+it("resets rejected artwork when the active account changes", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async () => Response.json({ items: [] })),
+  );
+  const view = render(
+    <Panel auth={{ tenantId: "team", bearerToken: "alice" }} />,
+  );
+  await screen.findByText(/No saved records/);
+  fireEvent.change(screen.getByLabelText(/Optional stamp artwork/), {
+    target: {
+      files: [new File(["wrong"], "image.txt", { type: "text/plain" })],
+    },
+  });
+  expect(screen.getByText(/Choose an SVG or PNG/)).toBeTruthy();
+  view.rerender(<Panel auth={{ tenantId: "team", bearerToken: "bob" }} />);
+  await waitFor(() =>
+    expect(screen.queryByText(/Choose an SVG or PNG/)).toBeNull(),
+  );
+});

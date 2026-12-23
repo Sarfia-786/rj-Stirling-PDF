@@ -136,4 +136,41 @@ class R77StampQrDocumentTest extends DocumentFlow {
             assertTrue(new org.apache.pdfbox.text.PDFTextStripper().getText(d).contains("Review"));
         }
     }
+
+    @Test
+    void keepsNativeQrModulesReadableForLongerUnicodePayload() throws Exception {
+        String payload = "Résumé • approved for review / ".repeat(5);
+        var settings =
+                new Settings(
+                        Map.of(
+                                "status",
+                                "APPROVED",
+                                "asset_type",
+                                "QR_CODE",
+                                "payload_template",
+                                payload,
+                                "include_timestamp",
+                                false,
+                                "opacity_percent",
+                                100),
+                        "editor",
+                        "2026-12-23T00:00:00Z");
+        var bytes = new R77StampQrTool().produce(settings, List.of(sample("Invoice")), "").bytes();
+        try (var doc = open(bytes)) {
+            var res = doc.getPage(0).getResources();
+            var image =
+                    (org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject)
+                            res.getXObject(res.getXObjectNames().iterator().next());
+            assertFalse(image.getInterpolate());
+            assertTrue(image.getWidth() < 200);
+            var page = render(doc, 0, 216);
+            int w = page.getWidth(), h = page.getHeight();
+            var luminance = new RGBLuminanceSource(w, h, page.getRGB(0, 0, w, h, null, 0, w));
+            assertEquals(
+                    payload,
+                    new MultiFormatReader()
+                            .decode(new BinaryBitmap(new HybridBinarizer(luminance)))
+                            .getText());
+        }
+    }
 }

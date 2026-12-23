@@ -48,13 +48,15 @@ public final class R77StampQrTool implements DocumentTool {
             PDImageXObject qr = null;
             if (kind.equals("QR_CODE")) {
                 try {
+                    // Keep each QR module as a single bit. PDF readers scale the image at print
+                    // DPI.
                     var matrix =
                             new QRCodeWriter()
                                     .encode(
                                             payload,
                                             BarcodeFormat.QR_CODE,
-                                            512,
-                                            512,
+                                            1,
+                                            1,
                                             Map.of(
                                                     EncodeHintType.CHARACTER_SET,
                                                     "UTF-8",
@@ -69,6 +71,7 @@ public final class R77StampQrTool implements DocumentTool {
                         for (int x = 0; x < matrix.getWidth(); x++)
                             image.setRGB(x, y, matrix.get(x, y) ? 0 : 0xffffff);
                     qr = LosslessFactory.createFromImage(doc, image);
+                    qr.setInterpolate(false);
                 } catch (WriterException e) {
                     throw new InvalidDocument("The payload exceeds QR capacity.");
                 }
