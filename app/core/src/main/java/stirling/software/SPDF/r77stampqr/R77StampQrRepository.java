@@ -21,6 +21,9 @@ import stirling.software.SPDF.r77stampqr.R77StampQrModels.StampQrAssetRecord;
 import stirling.software.SPDF.r77stampqr.R77StampQrModels.UsageEventRecord;
 
 /** Real JDBC repository backed strictly by {@link DataSource} for R43-F77. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R77StampQrRepository {
 
@@ -36,6 +39,10 @@ public class R77StampQrRepository {
 
     @Autowired
     public R77StampQrRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_77__create_rj_stirling_pdf_stamp_qr_library_f77.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

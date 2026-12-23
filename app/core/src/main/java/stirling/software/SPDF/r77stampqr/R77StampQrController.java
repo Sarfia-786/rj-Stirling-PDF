@@ -40,6 +40,9 @@ import stirling.software.SPDF.r77stampqr.R77StampQrModels.VerifySealRequest;
 import stirling.software.SPDF.r77stampqr.R77StampQrModels.VerifySealResponse;
 
 /** REST + SSE controller for R43-F77 (Custom Stamp, QR & Seal Library). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/custom-stamp-qr-seal-library",

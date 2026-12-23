@@ -40,6 +40,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 /** Business logic, HMAC-SHA256 seal integrity, validation, rate limiting, and SSE for R43-F77. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R77StampQrService {
 
@@ -73,8 +76,7 @@ public class R77StampQrService {
     public R77StampQrService(
             R77StampQrRepository repository,
             ObjectMapper objectMapper,
-            @Value(
-                            "${stirling.r77.seal-hmac-secret:stirling-r77-default-seal-secret-change-in-prod}")
+            @Value("${stirling.r77.seal-hmac-secret:${stirling.documents.hmac-secret}}")
                     String sealSecret,
             @Value("${stirling.r77.rate-limit.max-requests:60}") int maxRequestsPerWindow) {
         this(
