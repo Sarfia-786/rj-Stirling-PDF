@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -66,10 +64,9 @@ class R57XrefRepairProductionTest {
 
         keepAliveConnection = ds.getConnection();
         String ddl =
-                Files.readString(
-                        Path.of(
-                                "src/main/resources/db/migration/V43_57__create_rj_stirling_pdf_xref_repairs_f57.sql"),
-                        StandardCharsets.UTF_8);
+                new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_57__create_rj_stirling_pdf_xref_repairs_f57.sql")
+                        .getContentAsString(StandardCharsets.UTF_8);
         try (Statement stmt = keepAliveConnection.createStatement()) {
             for (String statement : ddl.split(";")) {
                 String trimmed = statement.trim();

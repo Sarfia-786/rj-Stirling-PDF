@@ -26,6 +26,9 @@ import stirling.software.SPDF.r57xrefrepair.R57XrefRepairModels.XrefRepairRecord
  * Pure JDBC repository backed strictly by an injected {@link DataSource}. Zero in-memory Map
  * fallbacks; all queries are tenant-scoped and use parameterized SQL.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R57XrefRepairRepository {
 
@@ -41,6 +44,10 @@ public class R57XrefRepairRepository {
 
     @Autowired
     public R57XrefRepairRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_57__create_rj_stirling_pdf_xref_repairs_f57.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

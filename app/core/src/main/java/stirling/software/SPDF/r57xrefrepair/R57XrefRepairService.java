@@ -41,6 +41,9 @@ import tools.jackson.databind.ObjectMapper;
  * <p>Uses SHA-256 payload fingerprinting for idempotency conflict detection, HMAC-SHA256 integrity
  * tags, optimistic locking, strict tenant scoping, and append-only usage ledger events.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R57XrefRepairService {
 
@@ -58,7 +61,8 @@ public class R57XrefRepairService {
     public R57XrefRepairService(
             R57XrefRepairRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.r57.xref-repair.hmac-secret:}") String configuredSecret) {
+            @Value("${stirling.r57.xref-repair.hmac-secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(repository, objectMapper, resolveHmacKey(configuredSecret), Clock.systemUTC());
     }
 

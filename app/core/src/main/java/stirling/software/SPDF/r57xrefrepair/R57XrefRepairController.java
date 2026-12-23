@@ -38,6 +38,9 @@ import stirling.software.SPDF.r57xrefrepair.R57XrefRepairModels.UsageLedgerRecor
 import stirling.software.SPDF.r57xrefrepair.R57XrefRepairModels.XrefRepairRecord;
 
 /** REST controller for R43-F57 (Corrupt & Truncated PDF XRef Repair, Part of #6). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/corrupt-truncated-pdf-xref-repair",
