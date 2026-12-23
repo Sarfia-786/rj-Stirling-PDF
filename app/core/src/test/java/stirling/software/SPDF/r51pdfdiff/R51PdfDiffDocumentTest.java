@@ -92,4 +92,35 @@ class R51PdfDiffDocumentTest extends DocumentFlow {
                             .contains(tolerance == 0 ? "1,CHANGED," : "1,UNCHANGED,"));
         }
     }
+
+    @Test
+    void comparesSharedWidthAndMarksGeometryWithoutPhantomPixels() throws Exception {
+        byte[] narrow, wide;
+        try (var doc = open(sample(""))) {
+            narrow = save(doc);
+            doc.getPage(0).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(340, 360));
+            wide = save(doc);
+        }
+        for (var inputs : List.of(List.of(narrow, wide), List.of(wide, narrow))) {
+            var config =
+                    new Settings(
+                            Map.of(
+                                    "baseline_doc_sha256",
+                                    sha(inputs.getFirst()),
+                                    "candidate_doc_sha256",
+                                    sha(inputs.getLast()),
+                                    "render_dpi",
+                                    72,
+                                    "tolerance_pct",
+                                    0,
+                                    "diff_mode",
+                                    "PIXEL_ONLY"),
+                            "editor",
+                            "2026-12-23T00:00:00Z");
+            var report = unzip(new R51PdfDiffTool().produce(config, inputs, "").bytes());
+            assertTrue(
+                    new String(report.get("comparison.csv"), StandardCharsets.UTF_8)
+                            .contains("1,CHANGED,0,0,0,false,false,true"));
+        }
+    }
 }

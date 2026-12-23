@@ -81,9 +81,16 @@ public final class R51PdfDiffTool implements DocumentTool {
                         int minX = x.getWidth(), minY = x.getHeight(), maxX = 0, maxY = 0;
                         if (x.getWidth() != y.getWidth() || x.getHeight() != y.getHeight())
                             geometry = true;
-                        for (int py = 0; py < Math.min(x.getHeight(), y.getHeight()); py++)
-                            for (int px = 0; px < Math.min(x.getWidth(), y.getWidth()); px++) {
-                                int l = x.getRGB(px, py), r = y.getRGB(px, py);
+                        int columns = Math.min(x.getWidth(), y.getWidth());
+                        int rows = Math.min(x.getHeight(), y.getHeight());
+                        int[] baseline = new int[columns], candidate = new int[columns];
+                        for (int py = 0; py < rows; py++) {
+                            readRow(x, py, baseline);
+                            readRow(y, py, candidate);
+                            int firstChange = java.util.Arrays.mismatch(baseline, candidate);
+                            if (firstChange < 0) continue;
+                            for (int px = firstChange; px < columns; px++) {
+                                int l = baseline[px], r = candidate[px];
                                 if (l != r && different(l, r, threshold)) {
                                     pixels++;
                                     minX = Math.min(minX, px);
@@ -92,6 +99,7 @@ public final class R51PdfDiffTool implements DocumentTool {
                                     maxY = Math.max(maxY, py + 1);
                                 }
                             }
+                        }
                         if (pixels > 0)
                             try (var out = overlay(marked, page)) {
                                 out.setStrokingColor(1f, 0f, 0f);
@@ -146,6 +154,13 @@ public final class R51PdfDiffTool implements DocumentTool {
                             "annotated.pdf",
                             save(marked)));
         }
+    }
+
+    private static void readRow(BufferedImage image, int y, int[] row) {
+        // PDFRenderer normally returns packed RGB. Copy only the shared page width.
+        if (image.getType() == BufferedImage.TYPE_INT_RGB)
+            image.getRaster().getDataElements(0, y, row.length, 1, row);
+        else image.getRGB(0, y, row.length, 1, row, 0, row.length);
     }
 
     private boolean different(int a, int b, int tolerance) {
