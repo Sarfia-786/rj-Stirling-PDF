@@ -22,6 +22,9 @@ import stirling.software.SPDF.r66pageclean.R66PageCleanModels.UsageEntry;
 import stirling.software.SPDF.r66pageclean.R66PageCleanModels.UsageSummaryResponse;
 
 /** JDBC DataSource repository for R43-F66 Multi-Page Blank, Skew & Dupe Cleaner. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R66PageCleanRepository {
 
@@ -32,6 +35,10 @@ public class R66PageCleanRepository {
 
     @Autowired
     public R66PageCleanRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_66__create_rj_stirling_pdf_page_cleaners_f66.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

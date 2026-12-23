@@ -1,0 +1,11 @@
+# Document delivery
+
+Apply the Foundation first. Keep the shared change when combining features. Back up the database. Enable stirling.documents.enabled and configure stirling.documents.hmac-secret and stirling.platform.auth.hmac-secret with independent, random secrets of at least 32 characters shared across replicas. Require stirling.platform.auth.require-persistent in hosted deployments. For core, set stirling.documents.jdbc-url to the PostgreSQL JDBC URL, stirling.documents.username and stirling.documents.password via protected configuration. Omit the JDBC URL when a DataSource already exists.
+
+Startup applies V43_00_2 and the installed feature scripts from the classpath. Allow creation of these tables and indexes. Repeated startup preserves data. To roll back disable the feature flag, redeploy the previous build and retain the tables for audit.
+
+Create a record with an editor credential and an Idempotency-Key. Send multipart POST to its execution URL with version, files in order and options if applicable. Use a new key of 8–128 letters, numbers, dots, underscores, colons or hyphens. Retry a lost download with the same user, key, files, options and version. The transaction locks the tenant record and saves a receipt only after success. A retry regenerates from the originals and checks the digest. Receipts store no original or result files.
+
+HTTP 200 returns the attachment, X-Content-SHA256 and X-Idempotency-Replayed. Invalid inputs return 400, unauthenticated calls 401, denied access 403 and stale versions or changed retries 409. Two simultaneous operations are admitted per process. Retry 429 after capacity frees up. Allow 32 MiB total over at most 32 files plus multipart overhead at the proxy and Spring. Each original is limited to 1,000 pages, each raster to 16 megapixels, and output to 64 MiB. Protect temporary multipart storage. Use HTTPS for browser digest verification.
+
+For the browser check start a core preview with a local backend and a disposable tenant. Set E2E_ORIGIN to the loopback preview URL, E2E_BEARER to a short-lived editor token, E2E_TENANT to its tenant and E2E_DIR to a directory with two different one-page unsigned Letter PDFs called 1.pdf and 2.pdf. Set CHROMIUM_PATH for a system browser. The smoke script creates a record and checks the actual download and its digest.

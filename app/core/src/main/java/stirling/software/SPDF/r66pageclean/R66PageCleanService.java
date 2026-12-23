@@ -41,6 +41,9 @@ import stirling.software.SPDF.r66pageclean.R66PageCleanModels.UsageSummaryRespon
 import tools.jackson.databind.ObjectMapper;
 
 /** Domain service for R43-F66 (Multi-Page Blank, Skew & Dupe Cleaner). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R66PageCleanService {
 
@@ -67,7 +70,8 @@ public class R66PageCleanService {
     public R66PageCleanService(
             R66PageCleanRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.platform.auth.token-secret:}") String configuredSecret) {
+            @Value("${stirling.platform.auth.token-secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(
                 repository,
                 objectMapper,

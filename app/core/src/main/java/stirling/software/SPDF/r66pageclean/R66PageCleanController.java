@@ -38,6 +38,9 @@ import stirling.software.SPDF.r66pageclean.R66PageCleanModels.UpdatePageCleanerR
 import stirling.software.SPDF.r66pageclean.R66PageCleanModels.UsageSummaryResponse;
 
 /** REST + SSE controller for R43-F66 (Multi-Page Blank, Skew & Dupe Cleaner). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/multi-page-blank-skew-dupe-cleaner",
