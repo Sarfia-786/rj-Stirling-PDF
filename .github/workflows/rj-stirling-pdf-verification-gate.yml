@@ -94,6 +94,18 @@ jobs:
 
       - name: Run Architecture, Auth Guard & Feature Regression Tests
         run: |
+          set -euo pipefail
+          PG_BIN="$(pg_config --bindir)"
+          PG_DATA="$RUNNER_TEMP/credential-pg"
+          export PLATFORM_TEST_POSTGRES_URL="jdbc:postgresql://127.0.0.1:15432/postgres"
+          export PLATFORM_TEST_POSTGRES_USER="$(id -un)"
+          export PLATFORM_TEST_POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$PLATFORM_TEST_POSTGRES_PASSWORD"
+          "$PG_BIN/initdb" -D "$PG_DATA" --auth-local=trust --auth-host=scram-sha-256 \
+            --pwfile=<(printf '%s\n' "$PLATFORM_TEST_POSTGRES_PASSWORD")
+          "$PG_BIN/pg_ctl" -D "$PG_DATA" -l "$RUNNER_TEMP/credential-pg.log" \
+            -o "-p 15432 -h 127.0.0.1 -k $RUNNER_TEMP" -w start
+          trap '"$PG_BIN/pg_ctl" -D "$PG_DATA" -m fast -w stop' EXIT
           STIRLING_FLAVOR=core ./gradlew \
             :common:test --tests "stirling.software.common.architecture.ArchitectureTest" \
             :stirling-pdf:test --tests "stirling.software.SPDF.platform.auth.*" \

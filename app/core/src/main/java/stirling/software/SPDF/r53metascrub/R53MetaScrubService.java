@@ -41,6 +41,9 @@ import stirling.software.SPDF.r53metascrub.R53MetaScrubModels.UsageSummaryRespon
 import tools.jackson.databind.ObjectMapper;
 
 /** Domain service for R43-F53 (Metadata, XMP, JS & Embedded-File Scrub). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R53MetaScrubService {
 
@@ -65,7 +68,8 @@ public class R53MetaScrubService {
     public R53MetaScrubService(
             R53MetaScrubRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.platform.auth.token-secret:}") String configuredSecret) {
+            @Value("${stirling.platform.auth.token-secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(
                 repository,
                 objectMapper,

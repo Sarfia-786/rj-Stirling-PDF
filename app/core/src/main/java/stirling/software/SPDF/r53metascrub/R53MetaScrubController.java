@@ -38,6 +38,9 @@ import stirling.software.SPDF.r53metascrub.R53MetaScrubModels.UpdateMetaScrubReq
 import stirling.software.SPDF.r53metascrub.R53MetaScrubModels.UsageSummaryResponse;
 
 /** REST + SSE controller for R43-F53 (Metadata, XMP, JS & Embedded-File Scrub). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/metadata-xmp-js-embedded-file-scrub",

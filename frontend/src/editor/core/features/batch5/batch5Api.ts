@@ -6,13 +6,13 @@ export interface Batch5AuthConfig {
 }
 
 export type Batch5UiStatus =
-  | 'idle'
-  | 'loading'
-  | 'empty'
-  | 'active'
-  | 'degraded'
-  | 'error'
-  | 'success';
+  | "idle"
+  | "loading"
+  | "empty"
+  | "active"
+  | "degraded"
+  | "error"
+  | "success";
 
 export interface Batch5Response<T> {
   data: T;
@@ -23,7 +23,7 @@ export interface Batch5Response<T> {
 }
 
 export interface Batch5FetchOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
   idempotencyKey?: string;
   correlationId?: string;
@@ -48,7 +48,7 @@ export class Batch5ApiError extends Error {
     details?: unknown;
   }) {
     super(params.message);
-    this.name = 'Batch5ApiError';
+    this.name = "Batch5ApiError";
     this.status = params.status;
     this.code = params.code;
     this.correlationId = params.correlationId;
@@ -59,18 +59,21 @@ export class Batch5ApiError extends Error {
 }
 
 function randomToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID();
   }
   const rand = Math.random().toString(36).slice(2, 12);
   return `${Date.now().toString(36)}-${rand}`;
 }
 
-export function generateIdempotencyKey(prefix = 'b5-idem'): string {
+export function generateIdempotencyKey(prefix = "b5-idem"): string {
   return `${prefix}-${randomToken()}`;
 }
 
-export function generateCorrelationId(prefix = 'b5-corr'): string {
+export function generateCorrelationId(prefix = "b5-corr"): string {
   return `${prefix}-${randomToken()}`;
 }
 
@@ -79,7 +82,7 @@ export function buildBatch5Headers(
   options?: {
     idempotencyKey?: string;
     correlationId?: string;
-  }
+  },
 ): {
   headers: Record<string, string>;
   idempotencyKey: string;
@@ -89,26 +92,26 @@ export function buildBatch5Headers(
   const correlationId = options?.correlationId ?? generateCorrelationId();
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Idempotency-Key': idempotencyKey,
-    'X-Correlation-Id': correlationId,
+    "Content-Type": "application/json",
+    "Idempotency-Key": idempotencyKey,
+    "X-Correlation-Id": correlationId,
   };
 
   const tenant = auth.tenantId.trim();
   if (tenant.length > 0) {
-    headers['X-Tenant-Id'] = tenant;
+    headers["X-Tenant-Id"] = tenant;
   }
 
   const bearer = auth.bearerToken.trim();
   if (bearer.length > 0) {
-    headers['Authorization'] = bearer.toLowerCase().startsWith('bearer ')
+    headers["Authorization"] = bearer.toLowerCase().startsWith("bearer ")
       ? bearer
       : `Bearer ${bearer}`;
   }
 
   const apiKey = auth.apiKey.trim();
   if (apiKey.length > 0) {
-    headers['X-API-Key'] = apiKey;
+    headers["X-API-Key"] = apiKey;
   }
 
   return { headers, idempotencyKey, correlationId };
@@ -125,14 +128,14 @@ function parseErrorPayload(rawText: string): {
   try {
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     const message =
-      typeof parsed.message === 'string'
+      typeof parsed.message === "string"
         ? parsed.message
-        : typeof parsed.error === 'string'
+        : typeof parsed.error === "string"
           ? parsed.error
-          : typeof parsed.detail === 'string'
+          : typeof parsed.detail === "string"
             ? parsed.detail
             : undefined;
-    const code = typeof parsed.code === 'string' ? parsed.code : undefined;
+    const code = typeof parsed.code === "string" ? parsed.code : undefined;
     return { message, code, details: parsed };
   } catch {
     return { message: rawText.slice(0, 300) };
@@ -143,63 +146,68 @@ function buildStructuredHttpError(
   status: number,
   rawText: string,
   correlationId: string,
-  retryAfterHeader: string | null
+  retryAfterHeader: string | null,
 ): Batch5ApiError {
   const parsed = parseErrorPayload(rawText);
-  const retryAfterNum = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : Number.NaN;
-  const retryAfterSeconds = Number.isFinite(retryAfterNum) ? retryAfterNum : undefined;
+  const retryAfterNum = retryAfterHeader
+    ? Number.parseInt(retryAfterHeader, 10)
+    : Number.NaN;
+  const retryAfterSeconds = Number.isFinite(retryAfterNum)
+    ? retryAfterNum
+    : undefined;
 
   switch (status) {
     case 401:
       return new Batch5ApiError({
         status,
-        code: parsed.code ?? 'UNAUTHORIZED',
+        code: parsed.code ?? "UNAUTHORIZED",
         correlationId,
         degraded: false,
         details: parsed.details,
         message:
           parsed.message ??
-          '401 Unauthorized: Provide a valid Bearer token or X-API-Key for this tenant.',
+          "401 Unauthorized: Provide a valid Bearer token or X-API-Key for this tenant.",
       });
     case 403:
       return new Batch5ApiError({
         status,
-        code: parsed.code ?? 'FORBIDDEN',
+        code: parsed.code ?? "FORBIDDEN",
         correlationId,
         degraded: false,
         details: parsed.details,
         message:
           parsed.message ??
-          '403 Forbidden: Your credentials lack permission for this tenant or resource.',
+          "403 Forbidden: Your credentials lack permission for this tenant or resource.",
       });
     case 409:
       return new Batch5ApiError({
         status,
-        code: parsed.code ?? 'CONFLICT',
+        code: parsed.code ?? "CONFLICT",
         correlationId,
         degraded: false,
         details: parsed.details,
         message:
           parsed.message ??
-          '409 Conflict: Version mismatch (expectedVersion stale) or duplicate resource key. Refresh and retry.',
+          "409 Conflict: Version mismatch (expectedVersion stale) or duplicate resource key. Refresh and retry.",
       });
     case 429:
       return new Batch5ApiError({
         status,
-        code: parsed.code ?? 'RATE_LIMITED',
+        code: parsed.code ?? "RATE_LIMITED",
         correlationId,
         retryAfterSeconds,
         degraded: true,
         details: parsed.details,
         message:
           parsed.message ??
-          `429 Rate Limited: Too many requests.${retryAfterSeconds ? ` Retry after ${retryAfterSeconds}s.` : ' Please back off and retry.'}`,
+          `429 Rate Limited: Too many requests.${retryAfterSeconds ? ` Retry after ${retryAfterSeconds}s.` : " Please back off and retry."}`,
       });
     default: {
       const isDegraded = status >= 500;
       return new Batch5ApiError({
         status,
-        code: parsed.code ?? (isDegraded ? 'SERVICE_DEGRADED' : `HTTP_${status}`),
+        code:
+          parsed.code ?? (isDegraded ? "SERVICE_DEGRADED" : `HTTP_${status}`),
         correlationId,
         retryAfterSeconds,
         degraded: isDegraded,
@@ -217,15 +225,15 @@ function buildStructuredHttpError(
 export async function batch5Fetch<T>(
   path: string,
   auth: Batch5AuthConfig,
-  options: Batch5FetchOptions = {}
+  options: Batch5FetchOptions = {},
 ): Promise<Batch5Response<T>> {
-  const method = options.method ?? 'GET';
+  const method = options.method ?? "GET";
   const { headers, idempotencyKey, correlationId } = buildBatch5Headers(auth, {
     idempotencyKey: options.idempotencyKey,
     correlationId: options.correlationId,
   });
 
-  const base = auth.baseUrl ? auth.baseUrl.replace(/\/+$/, '') : '';
+  const base = auth.baseUrl ? auth.baseUrl.replace(/\/+$/, "") : "";
   const url = `${base}${path}`;
 
   let response: Response;
@@ -233,14 +241,15 @@ export async function batch5Fetch<T>(
     response = await fetch(url, {
       method,
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body:
+        options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: options.signal,
     });
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Network error';
+    const reason = err instanceof Error ? err.message : "Network error";
     throw new Batch5ApiError({
       status: 0,
-      code: 'NETWORK_ERROR',
+      code: "NETWORK_ERROR",
       correlationId,
       degraded: true,
       message: `Network unreachable or request aborted: ${reason}`,
@@ -248,18 +257,18 @@ export async function batch5Fetch<T>(
   }
 
   const responseCorrelationId =
-    response.headers.get('X-Correlation-Id') ?? correlationId;
+    response.headers.get("X-Correlation-Id") ?? correlationId;
   const degradedHeader =
-    response.headers.get('X-Service-Degraded') === 'true' ||
-    response.headers.get('X-Degraded') === 'true';
+    response.headers.get("X-Service-Degraded") === "true" ||
+    response.headers.get("X-Degraded") === "true";
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
+    const errorText = await response.text().catch(() => "");
     throw buildStructuredHttpError(
       response.status,
       errorText,
       responseCorrelationId,
-      response.headers.get('Retry-After')
+      response.headers.get("Retry-After"),
     );
   }
 
@@ -298,7 +307,7 @@ export function extractList<T>(payload: unknown): T[] {
   if (Array.isArray(payload)) {
     return payload as T[];
   }
-  if (payload && typeof payload === 'object') {
+  if (payload && typeof payload === "object") {
     const record = payload as Record<string, unknown>;
     if (Array.isArray(record.items)) {
       return record.items as T[];
@@ -318,19 +327,19 @@ export function extractList<T>(payload: unknown): T[] {
 
 export function getUiStatusBadgeClasses(status: Batch5UiStatus): string {
   switch (status) {
-    case 'loading':
-      return 'bg-blue-100 text-blue-800 border-blue-300';
-    case 'empty':
-      return 'bg-slate-100 text-slate-700 border-slate-300';
-    case 'active':
-      return 'bg-indigo-100 text-indigo-800 border-indigo-300';
-    case 'degraded':
-      return 'bg-amber-100 text-amber-900 border-amber-300';
-    case 'error':
-      return 'bg-red-100 text-red-800 border-red-300';
-    case 'success':
-      return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+    case "loading":
+      return "bg-blue-100 text-blue-800 border-blue-300";
+    case "empty":
+      return "bg-slate-100 text-slate-700 border-slate-300";
+    case "active":
+      return "bg-indigo-100 text-indigo-800 border-indigo-300";
+    case "degraded":
+      return "bg-amber-100 text-amber-900 border-amber-300";
+    case "error":
+      return "bg-red-100 text-red-800 border-red-300";
+    case "success":
+      return "bg-emerald-100 text-emerald-800 border-emerald-300";
     default:
-      return 'bg-gray-100 text-gray-700 border-gray-300';
+      return "bg-gray-100 text-gray-700 border-gray-300";
   }
 }

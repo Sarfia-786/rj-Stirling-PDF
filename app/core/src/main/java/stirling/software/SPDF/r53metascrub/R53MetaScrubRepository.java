@@ -22,6 +22,9 @@ import stirling.software.SPDF.r53metascrub.R53MetaScrubModels.UsageEntry;
 import stirling.software.SPDF.r53metascrub.R53MetaScrubModels.UsageSummaryResponse;
 
 /** JDBC DataSource repository for R43-F53 Metadata, XMP, JS & Embedded-File Scrub. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R53MetaScrubRepository {
 
@@ -32,6 +35,10 @@ public class R53MetaScrubRepository {
 
     @Autowired
     public R53MetaScrubRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_53__create_rj_stirling_pdf_metadata_scrubs_f53.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 
