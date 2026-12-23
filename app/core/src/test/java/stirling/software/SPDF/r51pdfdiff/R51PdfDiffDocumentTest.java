@@ -3,17 +3,14 @@ package stirling.software.SPDF.r51pdfdiff;
 import static org.junit.jupiter.api.Assertions.*;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
-import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
 
-import org.apache.pdfbox.pdmodel.*;
-import org.apache.pdfbox.pdmodel.common.*;
-import org.apache.pdfbox.pdmodel.interactive.annotation.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.*;
 import org.junit.jupiter.api.Test;
 
 import stirling.software.SPDF.platform.documents.DocumentFlow;
+import stirling.software.SPDF.platform.documents.DocumentTool.Settings;
 
 class R51PdfDiffDocumentTest extends DocumentFlow {
     private final Class<?>[] beans = {
@@ -53,6 +50,46 @@ class R51PdfDiffDocumentTest extends DocumentFlow {
         try (var marked = open(zip.get("annotated.pdf"))) {
             assertEquals(1, marked.getPage(1).getAnnotations().size());
             assertTrue(marked.getPage(0).getAnnotations().isEmpty());
+        }
+    }
+
+    @Test
+    void respectsToleranceOnRotatedPages() throws Exception {
+        var tool = new R51PdfDiffTool();
+        byte[] first, second;
+        try (var doc = open(sample(""))) {
+            var p = doc.getPage(0);
+            p.setRotation(90);
+            first = save(doc);
+            try (var out = overlay(doc, p)) {
+                out.setNonStrokingColor(0.97f);
+                out.addRect(10, 10, 40, 40);
+                out.fill();
+            }
+            second = save(doc);
+        }
+        for (int tolerance : List.of(0, 10)) {
+            var settings =
+                    new Settings(
+                            Map.of(
+                                    "baseline_doc_sha256",
+                                    sha(first),
+                                    "candidate_doc_sha256",
+                                    sha(second),
+                                    "render_dpi",
+                                    72,
+                                    "diff_mode",
+                                    "PIXEL_ONLY",
+                                    "tolerance_pct",
+                                    tolerance),
+                            "actor",
+                            "now");
+            var csv =
+                    unzip(tool.produce(settings, List.of(first, second), "").bytes())
+                            .get("comparison.csv");
+            assertTrue(
+                    new String(csv, StandardCharsets.UTF_8)
+                            .contains(tolerance == 0 ? "1,CHANGED," : "1,UNCHANGED,"));
         }
     }
 }
