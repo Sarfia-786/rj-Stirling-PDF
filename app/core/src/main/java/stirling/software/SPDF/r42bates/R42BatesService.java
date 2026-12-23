@@ -46,6 +46,9 @@ import tools.jackson.databind.ObjectMapper;
  * adaptive token-bucket rate limiting, optimistic locking, immutable usage ledger auditing,
  * CloudEvents 1.0 envelopes, and SSE broadcasting.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R42BatesService {
 
@@ -77,7 +80,8 @@ public class R42BatesService {
     public R42BatesService(
             R42BatesRepository repository,
             ObjectMapper objectMapper,
-            @Value("${r42.bates.hmac.secret:}") String configuredSecret) {
+            @Value("${r42.bates.hmac.secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(
                 repository,
                 objectMapper,

@@ -29,6 +29,7 @@ import stirling.software.common.model.ApplicationProperties.System;
 import stirling.software.common.service.LicenseServiceInterface;
 import stirling.software.common.service.ServerCertificateServiceInterface;
 import stirling.software.common.service.UserServiceInterface;
+import stirling.software.common.util.GeneralUtils;
 
 @ExtendWith(MockitoExtension.class)
 class ConfigControllerTest {
@@ -296,12 +297,11 @@ class ConfigControllerTest {
         when(appConfig.getBackendUrl()).thenReturn("http://localhost:8080");
         when(appConfig.getServerPort()).thenReturn("8080");
 
-        // Detected IP (if any) wins over loopback request host. We can't assert the
-        // exact value (depends on the host running the test) but we can assert it
-        // never returns "localhost".
-        String result = configController.resolveFrontendUrl(req, appConfig);
-        assertNotNull(result);
-        assertFalse(result.contains("localhost"));
+        try (var network = mockStatic(GeneralUtils.class)) {
+            network.when(GeneralUtils::getLocalNetworkIp).thenReturn("192.0.2.10");
+            assertEquals(
+                    "http://192.0.2.10:8080", configController.resolveFrontendUrl(req, appConfig));
+        }
     }
 
     @Test
@@ -324,10 +324,24 @@ class ConfigControllerTest {
         when(applicationContext.getEnvironment()).thenReturn(environment);
         when(environment.getProperty("local.server.port")).thenReturn("54321");
 
-        String result = configController.resolveFrontendUrl(req, appConfig);
-        assertNotNull(result);
-        assertTrue(result.endsWith(":54321"));
-        assertFalse(result.contains(":0"));
+        try (var network = mockStatic(GeneralUtils.class)) {
+            network.when(GeneralUtils::getLocalNetworkIp).thenReturn("192.0.2.10");
+            assertEquals(
+                    "http://192.0.2.10:54321", configController.resolveFrontendUrl(req, appConfig));
+        }
+    }
+
+    @Test
+    void resolveFrontendUrl_returnsEmptyWhenLoopbackIsTheOnlyAddress() {
+        System system = mock(System.class);
+        when(applicationProperties.getSystem()).thenReturn(system);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getServerName()).thenReturn("localhost");
+
+        try (var network = mockStatic(GeneralUtils.class)) {
+            network.when(GeneralUtils::getLocalNetworkIp).thenReturn(null);
+            assertEquals("", configController.resolveFrontendUrl(request, mock(AppConfig.class)));
+        }
     }
 
     @Test

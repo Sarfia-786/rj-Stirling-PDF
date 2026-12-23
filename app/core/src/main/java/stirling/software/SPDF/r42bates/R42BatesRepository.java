@@ -22,6 +22,9 @@ import stirling.software.SPDF.r42bates.R42BatesModels.BatesUsageEntry;
 import stirling.software.SPDF.r42bates.R42BatesModels.BatesUsageSummaryResponse;
 
 /** JDBC DataSource repository for R43-F42 Legal Bates Stamping & Slip-Sheets. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R42BatesRepository {
 
@@ -38,6 +41,10 @@ public class R42BatesRepository {
 
     @Autowired
     public R42BatesRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_42__create_rj_stirling_pdf_bates_jobs_f42.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

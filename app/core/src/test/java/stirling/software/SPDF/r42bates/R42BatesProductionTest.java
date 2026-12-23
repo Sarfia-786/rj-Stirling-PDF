@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
@@ -38,10 +36,6 @@ class R42BatesProductionTest {
     private static final byte[] TEST_HMAC_KEY =
             "r42-bates-test-hmac-secret-key-32b".getBytes(StandardCharsets.UTF_8);
 
-    private static final Path MIGRATION_PATH =
-            Path.of(
-                    "src/main/resources/db/migration/V43_42__create_rj_stirling_pdf_bates_jobs_f42.sql");
-
     private JdbcDataSource dataSource;
     private Connection keepAliveConnection;
     private ObjectMapper objectMapper;
@@ -57,7 +51,10 @@ class R42BatesProductionTest {
         dataSource.setPassword("");
 
         keepAliveConnection = dataSource.getConnection();
-        String sql = Files.readString(MIGRATION_PATH, StandardCharsets.UTF_8);
+        String sql =
+                new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_42__create_rj_stirling_pdf_bates_jobs_f42.sql")
+                        .getContentAsString(StandardCharsets.UTF_8);
         try (Statement stmt = keepAliveConnection.createStatement()) {
             for (String statement : sql.split(";")) {
                 String trimmed = statement.trim();

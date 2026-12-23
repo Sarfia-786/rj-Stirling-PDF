@@ -38,6 +38,9 @@ import stirling.software.SPDF.r42bates.R42BatesModels.CreateBatesJobResult;
 import stirling.software.SPDF.r42bates.R42BatesModels.UpdateBatesJobRequest;
 
 /** REST + SSE controller for R43-F42 (Legal Bates Stamping & Slip-Sheets). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/legal-bates-stamping-slip-sheets",
