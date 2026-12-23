@@ -3,13 +3,9 @@ package stirling.software.SPDF.r55acroform;
 import static org.junit.jupiter.api.Assertions.*;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
-import java.io.*;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
 
-import org.apache.pdfbox.pdmodel.*;
-import org.apache.pdfbox.pdmodel.common.*;
-import org.apache.pdfbox.pdmodel.interactive.annotation.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.*;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 
@@ -71,5 +67,49 @@ class R55AcroFormDocumentTest extends DocumentFlow {
             assertTrue(new PDFTextStripper().getText(flat).contains("buyer@example.org"));
         }
         assertThrows(InvalidDocument.class, () -> tool.produce(config, List.of(interactive), "[]"));
+    }
+
+    @Test
+    void rejectsEmptyRequiredFieldAndProtectedSignature() throws Exception {
+        var tool = new R55AcroFormTool();
+        String fields =
+                "[{\"name\":\"Name\",\"page\":1,\"x\":20,\"y\":20,\"width\":200,\"height\":24,\"value\":\"\",\"required\":true}]";
+        var config =
+                new Settings(
+                        Map.of(
+                                "enable_calculation_js",
+                                false,
+                                "schema_sha256",
+                                sha(fields),
+                                "field_count",
+                                1,
+                                "flatten_mode",
+                                "KEEP_INTERACTIVE"),
+                        "actor",
+                        "now");
+        assertThrows(
+                InvalidDocument.class, () -> tool.produce(config, List.of(sample("Form")), fields));
+        try (var doc = open(sample("Form"))) {
+            var form = new org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm(doc);
+            doc.getDocumentCatalog().setAcroForm(form);
+            var signature = new org.apache.pdfbox.pdmodel.interactive.form.PDSignatureField(form);
+            form.getFields().add(signature);
+            String filled = fields.replace("true", "false");
+            var signed =
+                    new Settings(
+                            Map.of(
+                                    "enable_calculation_js",
+                                    false,
+                                    "schema_sha256",
+                                    sha(filled),
+                                    "field_count",
+                                    1,
+                                    "flatten_mode",
+                                    "KEEP_INTERACTIVE"),
+                            "actor",
+                            "now");
+            var bytes = save(doc);
+            assertThrows(InvalidDocument.class, () -> tool.produce(signed, List.of(bytes), filled));
+        }
     }
 }

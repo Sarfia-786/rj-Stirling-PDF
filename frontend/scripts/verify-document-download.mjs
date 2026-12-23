@@ -45,7 +45,7 @@ try {
       const section = page.locator("section[aria-busy]");
       const paths = [join(dir, "1.pdf")];
       if (number === 51 || number === 63) paths.push(join(dir, "2.pdf"));
-      await section.locator('input[type="file"]').setInputFiles(paths);
+      await section.getByLabel(/Source PDF/).setInputFiles(paths);
       if (number === 57 && process.env.E2E_LINEARIZE === "true")
         await page.getByLabel("Linearize Output").check();
       const created = page.waitForResponse(
