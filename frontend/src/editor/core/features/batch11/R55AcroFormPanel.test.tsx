@@ -39,3 +39,47 @@ it("uses the saved tenant version and reports denied execution for interactive-a
     "Access denied",
   );
 });
+
+it("restores a checked field, distinguishes removal from discarding and clears private layouts on account switch", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async () => Response.json({ items: [] })),
+  );
+  const view = render(<Panel auth={{ tenantId: "form", bearerToken: "a" }} />);
+  await screen.findByText(/No saved records/);
+  fireEvent.change(screen.getByLabelText("Action"), {
+    target: { value: "checkbox" },
+  });
+  fireEvent.click(screen.getByLabelText("Checked"));
+  const current = screen.getByLabelText(
+    "Current layout",
+  ) as HTMLTextAreaElement;
+  const saved = current.value;
+  expect(JSON.parse(saved)[0]).toMatchObject({
+    kind: "checkbox",
+    value: "Yes",
+  });
+  fireEvent.change(screen.getByLabelText("Action"), {
+    target: { value: "delete" },
+  });
+  expect(JSON.parse(current.value)).toEqual([{ name: "Name", kind: "delete" }]);
+  fireEvent.click(screen.getByText("Discard action"));
+  expect(current.value).toBe("[]");
+  const restore = (value: string) => {
+    fireEvent.change(screen.getByLabelText("Paste a saved layout"), {
+      target: { value },
+    });
+    fireEvent.click(screen.getByText("Load layout"));
+  };
+  restore('[{"name":"Untrusted"}]');
+  expect(screen.getByText(/Paste a valid exported layout/)).toBeTruthy();
+  expect(current.value).toBe("[]");
+  restore(saved);
+  expect(current.value).toBe(saved);
+  view.rerender(<Panel auth={{ tenantId: "form", bearerToken: "b" }} />);
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Current layout") as HTMLTextAreaElement).value,
+    ).not.toBe(saved),
+  );
+});

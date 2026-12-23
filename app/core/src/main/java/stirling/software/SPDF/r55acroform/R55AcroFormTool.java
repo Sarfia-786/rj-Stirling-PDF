@@ -10,14 +10,21 @@ import java.util.Objects;
 import java.util.Set;
 
 import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceCharacteristicsDictionary;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.apache.pdfbox.pdmodel.interactive.form.PDCheckBox;
+import org.apache.pdfbox.pdmodel.interactive.form.PDField;
 import org.apache.pdfbox.pdmodel.interactive.form.PDSignatureField;
 import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -68,8 +75,8 @@ public final class R55AcroFormTool implements DocumentTool {
                 form.setDefaultResources(resources);
             }
             try (InputStream stream =
-                    PDDocument.class.getResourceAsStream(
-                            "/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+                    R55AcroFormTool.class.getResourceAsStream(
+                            "/static/fonts/NotoSans-Regular.ttf")) {
                 var face = PDType0Font.load(doc, Objects.requireNonNull(stream), false);
                 String appearance = "/" + resources.add(face).getName() + " 11 Tf 0 g";
                 if (form.getDefaultAppearance() == null) form.setDefaultAppearance(appearance);
@@ -82,6 +89,45 @@ public final class R55AcroFormTool implements DocumentTool {
                                     && field.name().matches("[A-Za-z][A-Za-z0-9_-]{0,63}")
                                     && names.add(field.name()),
                             "Supply unique field names.");
+                    String kind = field.kind() == null ? "text" : field.kind();
+                    require(
+                            Set.of("text", "checkbox", "delete").contains(kind),
+                            "Unknown field action.");
+                    var prior = form.getField(field.name());
+                    if (prior != null) {
+                        require(
+                                prior.getParent() == null
+                                        && !prior.isReadOnly()
+                                        && (prior instanceof PDTextField
+                                                || prior instanceof PDCheckBox)
+                                        && prior.getWidgets().size() == 1,
+                                "Cannot edit this field.");
+                        var original = prior.getWidgets().getFirst().getCOSObject();
+                        for (var old : doc.getPages()) {
+                            var annotations = new java.util.ArrayList<>(old.getAnnotations());
+                            if (annotations.removeIf(a -> a.getCOSObject() == original)) {
+                                old.setAnnotations(annotations);
+                            }
+                        }
+                    }
+                    if (kind.equals("delete")) {
+                        require(prior != null, "No field matches the requested removal.");
+                        var retained = new java.util.ArrayList<>(form.getFields());
+                        require(
+                                retained.removeIf(f -> f.getCOSObject() == prior.getCOSObject()),
+                                "Field is not removable.");
+                        form.setFields(retained);
+                        continue;
+                    }
+                    boolean checkbox = kind.equals("checkbox");
+                    require(
+                            field.page() != null
+                                    && field.x() != null
+                                    && field.y() != null
+                                    && field.width() != null
+                                    && field.height() != null
+                                    && field.required() != null,
+                            "Specify the field page, rectangle and required flag.");
                     require(
                             field.page() >= 1 && field.page() <= doc.getNumberOfPages(),
                             "Unknown field page.");
@@ -98,23 +144,24 @@ public final class R55AcroFormTool implements DocumentTool {
                     require(
                             value.length() <= 2048 && (!field.required() || !value.isBlank()),
                             "A required value is missing or too long.");
-                    var prior = form.getField(field.name());
                     require(
-                            prior == null
-                                    || (prior instanceof PDTextField
-                                            && !prior.isReadOnly()
-                                            && prior.getWidgets().size() == 1),
-                            "Cannot overwrite this field.");
-                    PDTextField input = prior == null ? new PDTextField(form) : (PDTextField) prior;
+                            prior == null || checkbox == (prior instanceof PDCheckBox),
+                            "Cannot change the type of a saved field.");
+                    if (checkbox) {
+                        require(
+                                value.equals("Yes") || (value.equals("Off") && !field.required()),
+                                "A required checkbox must be selected.");
+                    }
+                    PDField input =
+                            prior != null
+                                    ? prior
+                                    : checkbox ? new PDCheckBox(form) : new PDTextField(form);
                     input.setPartialName(field.name());
-                    input.setDefaultAppearance(appearance);
+                    if (input instanceof PDTextField textField)
+                        textField.setDefaultAppearance(appearance);
                     input.setRequired(field.required());
                     if (prior == null) form.getFields().add(input);
                     var widget = input.getWidgets().getFirst();
-                    if (prior != null)
-                        for (var old : doc.getPages())
-                            old.getAnnotations()
-                                    .removeIf(a -> a.getCOSObject() == widget.getCOSObject());
                     var m = display(page);
                     var a = m.transformPoint(field.x(), field.y());
                     var b = m.transformPoint(field.x() + field.width(), field.y() + field.height());
@@ -130,14 +177,21 @@ public final class R55AcroFormTool implements DocumentTool {
                     widget.setPrinted(true);
                     widget.setPage(page);
                     page.getAnnotations().add(widget);
-                    input.setValue(value);
+                    if (input instanceof PDCheckBox box) {
+                        checkboxAppearance(doc, widget);
+                        if (value.equals("Yes")) box.check();
+                        else box.unCheck();
+                    } else input.setValue(value);
                 }
             }
             String mode = s.text("flatten_mode");
             if (!mode.equals("KEEP_INTERACTIVE")) {
                 for (var field : form.getFieldTree())
                     require(
-                            !field.isRequired() || !field.getValueAsString().isBlank(),
+                            !field.isRequired()
+                                    || (field instanceof PDCheckBox box
+                                            ? box.isChecked()
+                                            : !field.getValueAsString().isBlank()),
                             "A required field is empty.");
                 form.flatten();
                 if (mode.equals("FLATTEN_RASTER_LOCK"))
@@ -164,13 +218,40 @@ public final class R55AcroFormTool implements DocumentTool {
         }
     }
 
+    private void checkboxAppearance(PDDocument doc, PDAnnotationWidget widget) throws IOException {
+        COSDictionary states = new COSDictionary();
+        for (String state : List.of("Off", "Yes")) {
+            var stream = new PDAppearanceStream(doc);
+            stream.setResources(new PDResources());
+            float w = widget.getRectangle().getWidth(), h = widget.getRectangle().getHeight();
+            stream.setBBox(new PDRectangle(w, h));
+            try (var out = new PDPageContentStream(doc, stream)) {
+                float size = Math.min(w, h) - 2, left = (w - size) / 2, bottom = (h - size) / 2;
+                out.addRect(left, bottom, size, size);
+                out.stroke();
+                if (state.equals("Yes")) {
+                    out.setLineWidth(size / 8);
+                    out.moveTo(left + size * 0.15f, bottom + size * 0.50f);
+                    out.lineTo(left + size * 0.40f, bottom + size * 0.25f);
+                    out.lineTo(left + size * 0.85f, bottom + size * 0.80f);
+                    out.stroke();
+                }
+            }
+            states.setItem(state, stream);
+        }
+        var ap = new PDAppearanceDictionary();
+        ap.getCOSObject().setItem(COSName.N, states);
+        widget.setAppearance(ap);
+    }
+
     record Field(
             String name,
-            int page,
-            float x,
-            float y,
-            float width,
-            float height,
+            Integer page,
+            Float x,
+            Float y,
+            Float width,
+            Float height,
             String value,
-            boolean required) {}
+            Boolean required,
+            String kind) {}
 }
