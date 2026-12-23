@@ -4,14 +4,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.time.Duration;
-import java.util.*;
-import java.util.zip.*;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.zip.ZipInputStream;
 
 import javax.sql.DataSource;
 
-import org.apache.pdfbox.pdmodel.*;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.MapPropertySource;
@@ -22,7 +28,8 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import stirling.software.SPDF.platform.auth.*;
+import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
+import stirling.software.SPDF.platform.auth.PlatformTokenCodec;
 
 import tools.jackson.databind.ObjectMapper;
 

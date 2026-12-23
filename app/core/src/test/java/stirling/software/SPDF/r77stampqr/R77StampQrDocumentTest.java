@@ -3,16 +3,15 @@ package stirling.software.SPDF.r77stampqr;
 import static org.junit.jupiter.api.Assertions.*;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
-import java.io.*;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
 
-import org.apache.pdfbox.pdmodel.*;
-import org.apache.pdfbox.pdmodel.common.*;
-import org.apache.pdfbox.pdmodel.interactive.annotation.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.*;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.Test;
 
-import com.google.zxing.*;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.MultiFormatReader;
+import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
 
 import stirling.software.SPDF.platform.documents.DocumentFlow;
@@ -71,5 +70,70 @@ class R77StampQrDocumentTest extends DocumentFlow {
                                         new Settings(Map.of("status", "REVOKED"), "editor", "date"),
                                         List.of(source),
                                         ""));
+    }
+
+    @Test
+    void expandsApprovalTokensAtTheReceiptTime() throws Exception {
+        var tool = new R77StampQrTool();
+        var config =
+                new Settings(
+                        Map.of(
+                                "asset_name",
+                                "Approved",
+                                "asset_type",
+                                "CORPORATE_SEAL",
+                                "payload_template",
+                                "{date} {user}",
+                                "include_timestamp",
+                                false,
+                                "opacity_percent",
+                                85,
+                                "status",
+                                "APPROVED"),
+                        "editor",
+                        "2026-12-23T00:00:00Z");
+        try (var out = open(tool.produce(config, List.of(sample("First", "Second")), "").bytes())) {
+            assertEquals(
+                    2,
+                    new org.apache.pdfbox.text.PDFTextStripper()
+                            .getText(out)
+                            .lines()
+                            .filter(line -> line.contains("2026-12-23 editor"))
+                            .count());
+        }
+    }
+
+    @Test
+    void bindsImageToApprovedAssetVersion() throws Exception {
+        var image =
+                new java.awt.image.BufferedImage(
+                        192, 192, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var output = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "PNG", output);
+        String data = java.util.Base64.getEncoder().encodeToString(output.toByteArray());
+        var config =
+                new Settings(
+                        Map.of(
+                                "asset_type",
+                                "RUBBER_STAMP",
+                                "status",
+                                "APPROVED",
+                                "asset_name",
+                                "OK",
+                                "payload_template",
+                                "[png:" + sha(data) + "]Review",
+                                "opacity_percent",
+                                100,
+                                "include_timestamp",
+                                false),
+                        "editor",
+                        "2026-12-23T00:00:00Z");
+        var tool = new R77StampQrTool();
+        var docs = List.of(sample("First"));
+        assertThrows(InvalidDocument.class, () -> tool.produce(config, docs, "wrong"));
+        try (var d = open(tool.produce(config, docs, data).bytes())) {
+            assertTrue(d.getPage(0).getResources().getXObjectNames().iterator().hasNext());
+            assertTrue(new org.apache.pdfbox.text.PDFTextStripper().getText(d).contains("Review"));
+        }
     }
 }

@@ -3,21 +3,20 @@ package stirling.software.SPDF.r77stampqr;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
 import java.awt.image.BufferedImage;
-import java.io.*;
-import java.util.*;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
 
-import org.apache.pdfbox.cos.*;
-import org.apache.pdfbox.pdmodel.*;
-import org.apache.pdfbox.pdmodel.common.*;
-import org.apache.pdfbox.pdmodel.graphics.image.*;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
-import org.apache.pdfbox.pdmodel.interactive.annotation.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
-import com.google.zxing.*;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.Result;
+import com.google.zxing.WriterException;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 import stirling.software.SPDF.platform.documents.DocumentTool;
@@ -74,6 +73,25 @@ public final class R77StampQrTool implements DocumentTool {
                     throw new InvalidDocument("The payload exceeds QR capacity.");
                 }
             }
+            PDImageXObject artwork = null;
+            if (payload.startsWith("[png:")) {
+                require(
+                        !kind.equals("QR_CODE") && payload.startsWith("[png:" + sha(options) + "]"),
+                        "Reselect the approved artwork.");
+                byte[] bytes = java.util.Base64.getDecoder().decode(options);
+                require(
+                        bytes.length >= 24
+                                && java.nio.ByteBuffer.wrap(bytes).getLong() == 0x89504e470d0a1a0aL
+                                && java.nio.ByteBuffer.wrap(bytes, 16, 8).getLong()
+                                        == ((192L << 32) | 192L),
+                        "Expected normalized PNG artwork.");
+                var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+                require(
+                        image != null && image.getWidth() == 192 && image.getHeight() == 192,
+                        "Unreadable artwork.");
+                artwork = LosslessFactory.createFromImage(doc, image);
+                payload = payload.substring(70);
+            } else require(options.isEmpty(), "Save the selected artwork first.");
             var alpha = new PDExtendedGraphicsState();
             alpha.setNonStrokingAlphaConstant(s.number("opacity_percent") / 100f);
             alpha.setStrokingAlphaConstant(s.number("opacity_percent") / 100f);
@@ -122,8 +140,10 @@ public final class R77StampQrTool implements DocumentTool {
                             out.addRect(x + 3, y + 3, bw - 6, bh - 6);
                             out.stroke();
                         }
-                        text(out, s.text("asset_name"), x + 8, y + 28, 14, bw - 16);
-                        text(out, payload, x + 8, y + 10, 11, bw - 16);
+                        float inset = artwork == null ? 8 : 48;
+                        if (artwork != null) out.drawImage(artwork, x + 6, y + 6, 36, 36);
+                        text(out, s.text("asset_name"), x + inset, y + 28, 14, bw - inset - 8);
+                        text(out, payload, x + inset, y + 10, 11, bw - inset - 8);
                     }
                 }
                 p++;
