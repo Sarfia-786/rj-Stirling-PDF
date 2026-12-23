@@ -22,6 +22,9 @@ import stirling.software.SPDF.r51pdfdiff.R51PdfDiffModels.UsageEntry;
 import stirling.software.SPDF.r51pdfdiff.R51PdfDiffModels.UsageSummaryResponse;
 
 /** JDBC DataSource repository for R43-F51 Pixel + Structural PDF Diff Comparator. */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R51PdfDiffRepository {
 
@@ -32,6 +35,10 @@ public class R51PdfDiffRepository {
 
     @Autowired
     public R51PdfDiffRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_51__create_rj_stirling_pdf_diff_jobs_f51.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

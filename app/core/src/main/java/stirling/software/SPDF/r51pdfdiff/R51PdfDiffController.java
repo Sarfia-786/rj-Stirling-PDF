@@ -38,6 +38,9 @@ import stirling.software.SPDF.r51pdfdiff.R51PdfDiffModels.UpdatePdfDiffRequest;
 import stirling.software.SPDF.r51pdfdiff.R51PdfDiffModels.UsageSummaryResponse;
 
 /** REST + SSE controller for R43-F51 (Pixel + Structural PDF Diff Comparator). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/pixel-structural-pdf-diff-comparator",

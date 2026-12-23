@@ -41,6 +41,9 @@ import stirling.software.SPDF.r51pdfdiff.R51PdfDiffModels.UsageSummaryResponse;
 import tools.jackson.databind.ObjectMapper;
 
 /** Domain service for R43-F51 (Pixel + Structural PDF Diff Comparator). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Service
 public class R51PdfDiffService {
 
@@ -67,7 +70,8 @@ public class R51PdfDiffService {
     public R51PdfDiffService(
             R51PdfDiffRepository repository,
             ObjectMapper objectMapper,
-            @Value("${stirling.platform.auth.token-secret:}") String configuredSecret) {
+            @Value("${stirling.platform.auth.token-secret:${stirling.documents.hmac-secret}}")
+                    String configuredSecret) {
         this(
                 repository,
                 objectMapper,
