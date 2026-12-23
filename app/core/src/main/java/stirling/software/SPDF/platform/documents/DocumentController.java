@@ -4,7 +4,11 @@ import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 
@@ -19,12 +23,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.servlet.http.HttpServletRequest;
 
-import stirling.software.SPDF.platform.auth.*;
+import stirling.software.SPDF.platform.auth.PlatformAuthException;
+import stirling.software.SPDF.platform.auth.PlatformAuthGuard;
+import stirling.software.SPDF.platform.auth.PlatformAuthPrincipal;
 
 /**
  * A retry regenerates from the originals and checks the receipt without persisting private bytes.
