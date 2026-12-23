@@ -3,18 +3,17 @@ package stirling.software.SPDF.r63binder;
 import static org.junit.jupiter.api.Assertions.*;
 import static stirling.software.SPDF.platform.documents.PdfFiles.*;
 
-import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
 
-import org.apache.pdfbox.pdmodel.*;
-import org.apache.pdfbox.pdmodel.common.*;
-import org.apache.pdfbox.pdmodel.interactive.annotation.*;
-import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.*;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 
 import stirling.software.SPDF.platform.documents.DocumentFlow;
+import stirling.software.SPDF.platform.documents.DocumentTool.Settings;
 
 class R63BinderDocumentTest extends DocumentFlow {
     private final Class<?>[] beans = {
@@ -58,5 +57,32 @@ class R63BinderDocumentTest extends DocumentFlow {
             assertEquals(3, ((PDPageDestination) link.getDestination()).retrievePageNumber());
             assertTrue(new PDFTextStripper().getText(doc).contains("BINDER-000005"));
         }
+    }
+
+    @Test
+    void requiresAllInputsAndPackagesOriginalsInOrder() throws Exception {
+        var tool = new R63BinderTool();
+        var config =
+                new Settings(
+                        Map.of(
+                                "binder_title",
+                                "title",
+                                "binder_mode",
+                                "HYPERLINKED_ZIP",
+                                "include_cover_tabs",
+                                false,
+                                "include_bates_index",
+                                false,
+                                "document_count",
+                                2),
+                        "actor",
+                        "now");
+        var a = sample("One");
+        var b = sample("Two");
+        assertThrows(InvalidDocument.class, () -> tool.produce(config, List.of(a), ""));
+        var items = unzip(tool.produce(config, List.of(b, a), "").bytes());
+        assertArrayEquals(b, items.get("Exhibit-001.pdf"));
+        assertArrayEquals(a, items.get("Exhibit-002.pdf"));
+        assertNotNull(items.get("index.html"));
     }
 }
