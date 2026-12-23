@@ -27,6 +27,9 @@ import stirling.software.SPDF.r63binder.R63BinderModels.UsageLedgerRecord;
  * JDBC-backed repository for R43-F63 closing binders and immutable usage ledger. Uses a real
  * injected DataSource with strict tenant scoping and no in-memory fallback.
  */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @Repository
 public class R63BinderRepository {
 
@@ -46,6 +49,10 @@ public class R63BinderRepository {
 
     @Autowired
     public R63BinderRepository(DataSource dataSource) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                        new org.springframework.core.io.ClassPathResource(
+                                "db/migration/V43_63__create_rj_stirling_pdf_closing_binders_f63.sql"))
+                .execute(dataSource);
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     }
 

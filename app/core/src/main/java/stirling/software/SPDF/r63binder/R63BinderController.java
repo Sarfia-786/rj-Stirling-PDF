@@ -38,6 +38,9 @@ import stirling.software.SPDF.r63binder.R63BinderModels.UpdateBinderRequest;
 import stirling.software.SPDF.r63binder.R63BinderModels.UsageLedgerRecord;
 
 /** REST + SSE controller for R43-F63 (Portfolio & Closing-Binder Assembler). */
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "stirling.documents.enabled",
+        havingValue = "true")
 @RestController
 @RequestMapping({
     "/api/v2/rj_stirling_pdf/portfolio-closing-binder-assembler",
