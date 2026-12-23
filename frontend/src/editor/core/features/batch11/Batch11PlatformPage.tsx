@@ -1,3 +1,4 @@
+import { useLocation, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import type { Batch11AuthConfig } from "@editor/features/batch11/batch11Api";
 import {
@@ -51,7 +52,12 @@ const TABS: TabSpec[] = [
 ];
 
 export function Batch11PlatformPage() {
-  const [activeTab, setActiveTab] = useState<Batch11TabId>("r51");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const activeTab =
+    TABS.find(
+      (tab) => tab.id === location.pathname.split("/").filter(Boolean).at(-1),
+    )?.id ?? TABS[0].id;
   const [auth, setAuth] = useState<Batch11AuthConfig>({
     tenantId: "default-tenant",
     bearerToken: "",
@@ -137,7 +143,7 @@ export function Batch11PlatformPage() {
                 type="button"
                 aria-selected={isSelected}
                 aria-controls={`tabpanel-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => navigate("/platform/batch11/" + tab.id)}
                 className={`rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${
                   isSelected
                     ? "bg-indigo-600 text-white shadow-sm"
